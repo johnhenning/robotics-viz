@@ -1,11 +1,13 @@
 """Streaming Rerun sink for time-stamped robot telemetry."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 
 import numpy as np
+
+from .uncertainty import ellipse_lines, heading_lines
 
 
 class Recording:
@@ -46,6 +48,42 @@ class Recording:
             "world/" + name, self.rr.LineStrips3D(lines, colors=[color], radii=radii), static=static
         )
 
+    def clear(self, name: str) -> None:
+        """Remove one temporal world entity, preserving its children."""
+        self.stream.log("world/" + name, self.rr.Clear(recursive=False))
+
+    def ellipses(
+        self,
+        name: str,
+        centers: np.ndarray,
+        covariances: np.ndarray,
+        color: tuple[int, int, int],
+        *,
+        level: float = 0.95,
+        z: float = 0.0,
+    ) -> None:
+        """Replace the XY Gaussian contours at name, clearing an empty batch."""
+        strips = ellipse_lines(centers, covariances, level=level, z=z)
+        if len(strips):
+            self.lines(name, strips, 0.008, color)
+        else:
+            self.clear(name)
+
+    def heading(
+        self,
+        name: str,
+        pose: np.ndarray,
+        variance: float,
+        color: tuple[int, int, int],
+        *,
+        length: float = 0.8,
+        level: float = 0.95,
+        z: float = 0.0,
+    ) -> None:
+        """Show a mean heading and a central yaw interval. Variance is in rad²."""
+        strips = heading_lines(pose, variance, length=length, level=level, z=z)
+        self.lines(name, strips, 0.008, color)
+
     def pose(self, name: str, matrix: np.ndarray) -> None:
         self.stream.log(
             "world/" + name,
@@ -57,7 +95,7 @@ class Recording:
 
 
 @contextmanager
-def record(path: Path) -> Iterator[Recording]:
+def record(path: Path) -> Generator[Recording, None, None]:
     """Never overwrite another trial. Disconnect even on a policy exception."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(exist_ok=False)
