@@ -410,3 +410,61 @@ def test_require_support_for_interaction_mode(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         s.reset("ant", 1, options={**legacy, "guidance": "interactive"})
     assert s.mode == "original"
+
+
+def test_workflow_validation(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    class Worker(Fixture):
+        def __init__(self, mode: str, seed: int, opts: Record) -> None:
+            super().__init__(mode, seed)
+            self.settings = opts
+
+        def step(self) -> Record:
+            frame = super().step()
+            if "safety" in self.settings:
+                frame.update(
+                    applied=(0, 0),
+                    reasoning="baseline",
+                    agent=None,
+                    safety=dict(
+                        mode=self.settings["safety"],
+                        velocity=[0, 0],
+                        request=[0, 0],
+                        reason="legacy",
+                        requested_mps=0,
+                        target_mps=0,
+                        gap_m=None,
+                        age_ns=0 if frame["tick"] == 0 else -1,
+                        source="initial",
+                    ),
+                )
+            return frame
+
+    session = Session(
+        Fixture, Library(tmp_path), {"Mac mini": Worker, "Testbench": Worker}, supervision=True
+    )
+    assert session.options == {**DEFAULTS, "safety": "supervised", "reasoning": "baseline"}
+    config = session.options.copy()
+    for bad in (
+        {"safety": "unknown"},
+        {"reasoning": "unknown"},
+        {"safety": "legacy", "reasoning": "agent"},
+    ):
+        with pytest.raises(ValueError):
+            session.reset("crossing", 41, options={**config, **bad})
+    with pytest.raises(RuntimeError):
+        session.reset("crossing", 41, options={**config, "reasoning": "agent"})
+    assert session.generation == 1
+    for mode, target in (("ant", "Mac mini"), ("crossing", "Testbench")):
+        with pytest.raises(ValueError):
+            session.reset(mode, 41, target, config)
+        session.reset(mode, 41, target)
+        assert session.options == DEFAULTS
+    session.reset("crossing", 41, "Mac mini", DEFAULTS)
+    assert session.options == config
+    session.reset("crossing", 41, options={**config, "safety": "legacy"})
+    assert session.options["safety"] == "legacy"
+    with pytest.raises(RuntimeError):
+        session.advance()
+    assert session.error and len(session.frames) == 1

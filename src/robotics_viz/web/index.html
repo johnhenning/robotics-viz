@@ -179,6 +179,23 @@
           <div id="comparison"></div>
         </div>
         <p id="context"></p>
+        <div id="audit" hidden>
+          <div class="auditMotion">
+            <div class="row"><strong id="auditMode"></strong><span id="auditSource"></span></div>
+            <div class="auditBar">Requested<span><i id="requestBar"></i></span><b id="requestSpeed"></b></div>
+            <div class="auditBar">Applied<span><i id="appliedBar"></i></span><b id="appliedSpeed"></b></div>
+            <div id="auditNote"></div>
+          </div>
+          <div class="auditDecision">
+            <strong id="auditAction"></strong>
+            <div id="auditReason"></div>
+            <div id="auditTools"></div>
+            <details id="toolEvidence" hidden>
+              <summary>Tool results</summary>
+              <pre id="auditOutput"></pre>
+            </details>
+          </div>
+        </div>
       </section>
       <div class="launcher" id="launcher">
         <label>Run on<select id="host" disabled></select></label>
@@ -283,6 +300,21 @@
                   <option value="0.6">60%</option>
                 </select></label
               >
+            </div>
+            <div id="workflow" hidden>
+              <label>Reasoning
+                <select id="reasoning">
+                  <option value="baseline">Baseline</option>
+                  <option value="agent">Search agent</option>
+                </select>
+              </label>
+              <label>Safety
+                <select id="safety">
+                  <option value="supervised">Supervised</option>
+                  <option value="legacy">Legacy</option>
+                </select>
+              </label>
+              <p id="workflowNote"></p>
             </div>
             <details id="experiments">
               <summary>Warehouse experiments</summary>

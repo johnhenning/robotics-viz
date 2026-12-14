@@ -1305,3 +1305,116 @@ body.expanded {
     padding: 8px;
   }
 }
+
+#workflow {
+  padding: 12px;
+  border-radius: 10px;
+  background: #f4f7fd;
+  margin: 12px 0;
+  font-size: 13px;
+}
+#workflow label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+#workflow select {
+  justify-self: end;
+  max-width: 100%;
+}
+#workflow label + label,
+#workflowNote {
+  margin: 8px 0 0;
+}
+#workflowNote,
+#auditSource,
+#auditNote {
+  color: #52637c;
+  font-size: 12px;
+}
+#audit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.auditMotion,
+.auditDecision {
+  padding: 12px;
+  border-radius: 10px;
+  background: #f4f7fd;
+}
+.auditDecision {
+  background: #eff8f6;
+}
+.auditBar {
+  display: grid;
+  grid-template-columns: 74px 1fr 80px;
+  align-items: center;
+  gap: 7px;
+  margin: 6px 0;
+}
+.auditBar b {
+  text-align: right;
+}
+.auditBar span,
+.auditBar i {
+  display: block;
+  height: 7px;
+  border-radius: 5px;
+  background: #dde6f6;
+}
+#requestBar {
+  background: #4562ce;
+}
+#appliedBar {
+  background: #0b8479;
+}
+#auditReason {
+  margin: 6px 0;
+}
+#auditTools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+}
+#auditTools span {
+  padding: 3px 8px;
+  color: #145a52;
+  background: #d4eee8;
+  border-radius: 6px;
+}
+#toolEvidence summary {
+  margin-top: 8px;
+  padding: 5px 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+#auditOutput {
+  background: white;
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 12px;
+}
+@media (max-width: 740px) {
+  #audit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #audit .row {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  #workflow select {
+    font-size: 16px;
+  }
+}

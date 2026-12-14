@@ -90,3 +90,135 @@ def test_replay_history(tmp_path: Path, width: int) -> None:
         finally:
             http.shutdown()
             worker.join()
+
+
+class Cart:
+    """Small deterministic UI fixture. The first command is filtered to a stop."""
+
+    def __init__(self, mode: str, seed: int, options: Record) -> None:
+        self.tick = -1
+        self.options = options
+
+    def step(self) -> Record:
+        self.tick += 1
+        frame: Record = dict(
+            tick=self.tick,
+            t=self.tick / 30,
+            ms=1,
+            done=None,
+            decision="hold",
+            reason="yield",
+            ego=[1, 0],
+            cart=[1, 0],
+            prior=[4, 0],
+            waypoint=[3, 0],
+            goal=[9, 0],
+            scan=[],
+            objects=[],
+            action=[0.5, 0],
+            applied=(0, 0),
+            clearance=0.5,
+            error=0,
+        )
+        if "safety" in self.options:
+            frame.update(
+                safety=dict(
+                    mode=self.options["safety"],
+                    velocity=[0, 0],
+                    request=[self.tick, 0],
+                    source="controller" if self.tick else "initial",
+                    age_ns=0,
+                    requested_mps=self.tick,
+                    target_mps=0,
+                    reason="blocked",
+                    gap_m=0.1,
+                ),
+                reasoning=self.options["reasoning"],
+                agent=dict(
+                    action="hold",
+                    reason="blocked route",
+                    policy="search",
+                    tools=[dict(name="observe")],
+                )
+                if self.options["reasoning"] == "agent"
+                else None,
+            )
+        return frame
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_warehouse_audit(tmp_path: Path, width: int) -> None:
+    api = pytest.importorskip("playwright.sync_api")
+    library = Library(tmp_path)
+    session = Session(
+        lambda m, s: Body(), library, {"Mac mini": Cart, "Testbench": Cart}, supervision=True
+    )
+    legacy = Cart("crossing", 41, {})
+    old = library.save("crossing", 41, [legacy.step(), legacy.step()], "Testbench")
+    apple_options = {"reasoning": "apple", "safety": "supervised"}
+    imported = Cart("crossing", 41, {**apple_options, "reasoning": "agent"})
+    frames = [imported.step(), imported.step()]
+    for frame in frames:
+        frame["reasoning"] = "apple"
+        frame["agent"]["policy"] = "apple"
+    apple = library.save("crossing", 41, frames, "Offline", apple_options)
+    with server(session, 0) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            base = f"http://127.0.0.1:{http.server_port}"
+            page.goto(base + "/reasoning")
+            page.wait_for_selector("#audit")
+            assert page.input_value("#safety") == "supervised"
+            assert page.locator('#reasoning option[value="apple"]').count() == 0
+            page.select_option("#host", "Testbench")
+            assert not page.is_visible("#workflow")
+            page.click("#load")
+            page.wait_for_selector("#audit", state="hidden")
+            assert "safety" not in session.options
+            page.select_option("#host", "Mac mini")
+            page.select_option("#environment", "ant")
+            assert not page.is_visible("#workflow")
+            page.select_option("#environment", "warehouse")
+            page.select_option("#safety", "legacy")
+            page.select_option("#reasoning", "agent")
+            assert page.input_value("#safety") == "supervised" and page.is_disabled("#safety")
+            page.click("#apply")
+            page.wait_for_selector("#auditTools span")
+            assert "observe" in page.inner_text("#auditTools")
+            page.click("#toolEvidence summary")
+            page.wait_for_selector('#auditOutput:has-text("observe")')
+            page.click("#stepOnce")
+            page.wait_for_selector('#requestSpeed:text-is("1.000 m/s")')
+            assert page.inner_text("#appliedSpeed") == "0.000 m/s"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.click("#snapshot")
+            page.wait_for_selector('#notice:has-text("Saved")')
+            new = library.catalog()[0]
+            assert new["options"]["reasoning"] == "agent"
+            page.goto(base + f"/control#run={new['id']}&frame=1")
+            page.wait_for_selector("#collection")
+            assert "Velocity audit" == page.inner_text("#focusTitle")
+            assert page.inner_text("#auditAction") == "Lookahead agent · hold"
+            assert page.inner_text("#requestSpeed") == "1.000 m/s"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.goto(base + f"/reasoning#run={old['id']}&frame=1")
+            page.wait_for_selector('#context:has-text("No agent audit")')
+            assert not page.is_visible("#audit")
+            page.goto(base + f"/reasoning#run={apple['id']}&frame=1")
+            page.wait_for_selector('#focusTitle:text-is("Apple on-device model decisions")')
+            assert page.inner_text("#auditAction") == "Apple on-device model · hold"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert not errors
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()

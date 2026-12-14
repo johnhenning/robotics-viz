@@ -171,3 +171,21 @@ Each result pairs `details.geometry` (XYZ metres) with source frame
 Errors compare linear playback against all original samples at their timestamps.
 Payload size measures compact JSON for those three fields. Elapsed time includes
 path generation, simplification and scoring. No browser or GPU rendering is timed.
+
+### Warehouse reasoning and safety
+
+Enable `supervision=True` on `serve` or `Session` only with a Mac mini
+warehouse worker that provides per-frame audits. The local default pairs
+baseline reasoning with a supervised velocity filter. Select **Search agent**
+to try bounded local decisions with mandatory supervision. Choose **Baseline**
+and **Legacy** to compare the previous short-range check. Apply resets the
+shared simulation. Remote workers, articulated bodies and older factories
+retain their existing options.
+
+On **Control**, compare the queued or manual request with the simulated
+velocity applied over the interval ending at this frame. The next controller
+request may differ because of delay or an intervention. On **Reasoning**,
+inspect the decision history, policy, tools and expandable tool results.
+Save and scrub a recording to inspect both views at one point in time.
+Older recordings without an audit retain their original telemetry and show
+the missing audit explicitly. Simulation checks provide no hardware guarantee.
