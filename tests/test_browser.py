@@ -515,7 +515,8 @@ def test_warehouse_menu_and_frame_confirmation(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("width", [1440, 390])
-def test_body_controls(tmp_path: Path, width: int) -> None:
+@pytest.mark.parametrize("heading", [False, True])
+def test_body_controls(tmp_path: Path, width: int, heading: bool) -> None:
     api = pytest.importorskip("playwright.sync_api")
 
     class Articulated(Body):
@@ -531,6 +532,8 @@ def test_body_controls(tmp_path: Path, width: int) -> None:
                     episode_return=12.25,
                     forward_m=1.25,
                 )
+                if self.options["policy"] == "heading":
+                    frame["lateral_m"] = -0.25 if self.options["backend"] == "cpp" else 0.75
             return frame
 
     library = Library(tmp_path)
@@ -539,6 +542,7 @@ def test_body_controls(tmp_path: Path, width: int) -> None:
         library,
         {"Mac mini": Articulated, "Testbench": Articulated},
         body_controls=True,
+        heading_control=heading,
     )
     session.reset("ant", 41)
     with server(session, 0) as http, api.sync_playwright() as pw:
@@ -553,11 +557,38 @@ def test_body_controls(tmp_path: Path, width: int) -> None:
             page.goto(f"http://127.0.0.1:{http.server_port}/control")
             page.wait_for_selector('#details:has-text("C++")')
             assert page.input_value("#bodyBackend") == "cpp"
+            option = '#policy option[value="heading"]'
+            assert page.is_disabled(option) is not heading
+            assert "Lateral" not in page.inner_text("#details")
+            if heading:
+                page.select_option("#policy", "heading")
+                assert "30%" in page.inner_text("#policyInfo")
+                assert page.is_visible("#effort")
+                page.click("#load")
+                page.wait_for_selector('#details:has-text("-0.25")')
+                assert page.inner_text("#focusTitle") == "Ant heading feedback"
+                assert "Open-loop" not in page.inner_text("#context")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert session.options["policy"] == "heading"
+                page.select_option("#bodyBackend", "python")
+                page.click("#load")
+                page.wait_for_selector('#details:has-text("+0.75")')
+                assert session.options["backend"] == "python"
+                for env in ("swimmer", "humanoid", "warehouse"):
+                    page.select_option("#environment", env)
+                    assert page.is_disabled(option) and page.input_value("#policy") == "passive"
+                    page.select_option("#environment", "ant")
+                    page.select_option("#policy", "heading")
+                page.select_option("#host", "Testbench")
+                assert page.is_disabled(option) and page.input_value("#policy") == "passive"
+                page.select_option("#host", "Mac mini")
             page.select_option("#bodyBackend", "python")
             page.select_option("#policy", "gait")
             assert page.is_visible("#effort") and "Experimental" in page.inner_text("#policyInfo")
             page.click("#load")
-            page.wait_for_selector('#details:has-text("Python")')
+            page.wait_for_selector('#details:has-text("gait")')
+            assert "Python" in page.inner_text("#details")
+            assert "Lateral" not in page.inner_text("#details")
             assert "Episode return" in page.inner_text("#details")
             assert "1.25" in page.inner_text("#details")
             assert session.options["policy"] == "gait" and session.options["backend"] == "python"
@@ -573,6 +604,17 @@ def test_body_controls(tmp_path: Path, width: int) -> None:
             page.wait_for_selector('#subtitle:has-text("TESTBENCH")')
             assert "backend" not in session.options
             assert "Episode return" not in page.inner_text("#details")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+            # Imported recordings remain inspectable even on older live workers.
+            opts = dict(policy="heading", backend="cpp", effort=0.3)
+            frame = Articulated("ant", 41, opts).step()
+            saved = library.save("ant", 41, [frame], "fixture", opts)
+            page.goto(f"http://127.0.0.1:{http.server_port}/control#run={saved['id']}&frame=0")
+            page.reload()
+            page.wait_for_selector('body.recorded #details:has-text("-0.25")')
+            assert page.inner_text("#focusTitle") == "Ant heading feedback"
+            assert session.target == "Testbench" and session.options["policy"] == "passive"
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors
             browser.close()

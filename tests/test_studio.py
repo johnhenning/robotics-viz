@@ -523,3 +523,50 @@ def test_body_capabilities_and_confirmation(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="confirm body"):
         session.reset("swimmer", 41, "Mac mini", gait)
     assert session.target == "Testbench"
+
+
+def test_heading_availability_and_inherited_options(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    class Local(Fixture):
+        def __init__(self, mode: str, seed: int, options: Record) -> None:
+            super().__init__(mode, seed)
+            self.options = options
+
+        def step(self) -> Record:
+            return dict(
+                super().step(),
+                decision=self.options["policy"],
+                backend=self.options.get("backend"),
+            )
+
+    library = Library(tmp_path)
+    targets: dict[str, Target] = {"Mac mini": Local, "Testbench": Local}
+    with pytest.raises(ValueError, match="requires body controls"):
+        Session(Fixture, library, targets, heading_control=True)
+    opts = dict(DEFAULTS, policy="heading")
+    old = Session(Fixture, library, targets, body_controls=True)
+    assert old.state()["heading_control"] is False
+    with pytest.raises(ValueError, match="Invalid control signal"):
+        old.reset("ant", 41, options=opts)
+
+    session = Session(Fixture, library, targets, body_controls=True, heading_control=True)
+    assert session.state()["heading_control"] is True
+    session.reset("crossing", 42, options=dict(DEFAULTS, noise=0.03))
+    session.reset("ant", 42)
+    assert session.options == dict(DEFAULTS, backend="cpp")
+    for mode, host in (
+        ("humanoid", "Mac mini"),
+        ("swimmer", "Mac mini"),
+        ("crossing", "Mac mini"),
+        ("ant", "Testbench"),
+    ):
+        session.reset("ant", 41, "Mac mini", dict(opts, backend="python"))
+        generation = session.generation
+        with pytest.raises(ValueError, match="Invalid control signal"):
+            session.reset(mode, 42, host, opts)
+        assert session.generation == generation and session.options["policy"] == "heading"
+        session.reset(mode, 42, host)
+        assert session.options["policy"] == "passive"
+        if host == "Testbench" or mode == "crossing":
+            assert "backend" not in session.options

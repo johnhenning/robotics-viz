@@ -108,6 +108,13 @@ displacement when supplied. Ant and Swimmer also offer an experimental gait.
 High effort may cause instability. Existing targets keep their previous
 options when the feature is off.
 
+With body controls enabled, set `heading_control=True` only if both local Ant
+backends support the experimental `heading` policy. Studio then offers heading
+feedback on the Mac mini. The policy uses torso orientation and angular velocity.
+Start at 30% effort. Higher effort can increase lateral drift. The Control page
+shows signed lateral displacement from the starting point when a live or
+recorded frame supplies `lateral_m`. Older recordings omit that field.
+
 The optional `previews` directory contains trusted pairs of `<key>.json`
 and `<key>.mp4`. Use lower-case letters, numbers and hyphens for keys. The
 manifest contains key, title, sensors, count and fps. The server indexes them
