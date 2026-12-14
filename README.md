@@ -197,3 +197,46 @@ tool results to distinguish a model decision from a fallback. Scrubbing
 reads the recorded values locally. Studio has no live model selection and
 does not contact providers. Older Apple recordings retain their on-device
 label without inferred token counts.
+
+### Select methods by subsystem
+
+Open **Compare** on a subsystem page to run a separate local CPU benchmark.
+Choose methods and a seed, then run and export the comparison. Studio remembers
+valid selections and seeds per package in this browser when storage is enabled.
+Results stay in memory for this page session. The **Benchmarks** page also
+offers the full installed catalog. A benchmark uses its own synthetic inputs.
+It never changes the live episode, processes the open dataset or invokes an
+offline model.
+
+For the shared Mac mini warehouse, edit live methods on the matching pages.
+Choose **Apply and reset** to start a new paused episode with all pending
+settings. Save first. Active settings come from the server. Each recording
+retains its own choices and current telemetry.
+
+| Page | Live warehouse setting | Independent benchmark |
+| --- | --- | --- |
+| SLAM | Wall registration | Synthetic inertial localization |
+| Perception | Segmentation | Object separation |
+| Prediction | Forecast | Trajectory error |
+| Belief | Pose update | Causal filter and offline smoother |
+| Planning | Detour strategy and crossing response | Geometric search |
+| Control | Controller and safety | Tracking and braking |
+| Reasoning | Baseline or search agent and safety | Recovery policies |
+| Simulation | Existing environment and scenario controls | Corridor policies |
+| Runtime | — | Scheduling and sensor synchronization |
+| Compute | Existing execution host selector | Queue policies and job scheduling |
+| Datasets | — | Timed 3D path simplification |
+
+Supply `warehouse_methods` and `supervision=True` to `serve` to enable the five
+new live options. The worker maps each field (`estimation`, `perception`,
+`prediction`, `belief`, `planning`) to an ordered list of identifiers. The
+first entry is the default. Studio advertises this catalog in state and
+accepts selected names as flat reset options on the local warehouse only.
+Every applicable frame must return `warehouse_methods` with those same selected
+values. An unconfirmed reset leaves the previous session active. A mismatch
+on a later step pauses the simulation with an error.
+
+Recorded model decisions can include hold and replan probabilities and a
+confidence score. These are displayed only on policy selection frames with
+reported scores. They are model outputs without an independent calibration
+guarantee. No network model is available as a live choice.

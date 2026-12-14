@@ -1,9 +1,32 @@
 """Validate the opt-in warehouse workflow before publishing a simulation frame."""
 
+import re
+from collections.abc import Mapping, Sequence
 from math import isfinite
 from typing import Any
 
 WORKFLOW = {"safety": "supervised", "reasoning": "baseline"}
+METHOD_FIELDS = frozenset({"estimation", "belief", "perception", "prediction", "planning"})
+type MethodOptions = Mapping[str, Sequence[str]]
+
+
+def method_catalog(options: MethodOptions | None) -> dict[str, list[str]]:
+    """Copy a trusted worker's menu. The first entry is the legacy default."""
+    catalog: dict[str, list[str]] = {}
+    for key, names in (options or {}).items():
+        if (
+            key not in METHOD_FIELDS
+            or isinstance(names, str)
+            or not names
+            or any(
+                not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", name)
+                for name in names
+            )
+            or len(set(names)) != len(names)
+        ):
+            raise ValueError("Invalid warehouse method menu")
+        catalog[key] = list(names)
+    return catalog
 
 
 def _number(value: object) -> bool:
@@ -18,6 +41,9 @@ def check_audit(frame: dict[str, Any], options: dict[str, Any]) -> None:
     """Never identify an unverified simulation step as supervised or agent-controlled."""
     if "safety" not in options:
         return
+    expected = {key: options[key] for key in METHOD_FIELDS if key in options}
+    if expected and frame.get("warehouse_methods") != expected:
+        raise RuntimeError("Worker did not confirm selected warehouse methods")
     audit = frame.get("safety")
     if (
         not isinstance(audit, dict)

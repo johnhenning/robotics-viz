@@ -129,12 +129,22 @@
           ><svg><use href="#download" /></svg>JSON</a
         >
       </div>
-      <section class="card inspection" id="methodBench" aria-labelledby="benchTitle" hidden>
-        <div class="row">
-          <h2 id="benchTitle">Method benchmark</h2>
-          <span class="kicker">LOCAL CPU</span>
+      <section class="card inspection" id="liveMethods" aria-label="Warehouse methods" hidden>
+        <div class="liveSetup">
+          <div>
+            <div class="kicker">LIVE WAREHOUSE</div>
+            <div id="currentMethods"></div>
+          </div>
+          <div id="methodFields"></div>
+          <button id="applyMethods" class="primary" disabled>Apply and reset</button>
         </div>
-        <p>Compare methods in a separate simulation with the same seed. Studio playback continues independently.</p>
+        <p id="draftNotice"></p>
+      </section>
+      <details class="card inspection" id="methodBench">
+        <summary><span id="benchTitle">Compare methods</span>
+          <span class="kicker">BENCHMARK ONLY</span>
+        </summary>
+        <p id="benchHelp">A local CPU trial leaves Studio and recordings unchanged.</p>
         <form id="benchForm" hidden>
           <fieldset id="benchInputs">
             <div class="benchSetup">
@@ -161,7 +171,7 @@
           </div>
           <p>Check completion before comparing errors or elapsed time. A dash means the method did not report that metric.</p>
         </div>
-      </section>
+      </details>
       <section class="card inspection" id="inspector" aria-label="Frame inspector">
         <div class="row">
           <h2 id="focusTitle">Awaiting telemetry</h2>
@@ -199,6 +209,15 @@
                 <div><dt>Input tokens</dt><dd id="modelInput"></dd></div>
                 <div><dt>Output tokens</dt><dd id="modelOutput"></dd></div>
               </dl>
+              <div id="modelDecision" hidden>
+                <strong id="modelDecisionTitle"></strong>
+                <dl>
+                  <div><dt>Hold</dt><dd id="modelHold"></dd></div>
+                  <div><dt>Replan</dt><dd id="modelReplan"></dd></div>
+                  <div><dt>Confidence</dt><dd id="modelConfidence"></dd></div>
+                </dl>
+                <small>Reported by the model. Calibration has not been verified.</small>
+              </div>
             </div>
             <div id="auditTools"></div>
             <details id="toolEvidence" hidden>

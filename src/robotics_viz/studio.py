@@ -17,7 +17,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from .experiments import Experiments
-from .warehouse import WORKFLOW, check_audit
+from .warehouse import WORKFLOW, MethodOptions, check_audit, method_catalog
 
 Record = dict[str, Any]
 MODES = ("crossing", "original", "traffic", "changed")
@@ -120,7 +120,11 @@ class Session:
         policies: list[str] | None = None,
         *,
         supervision: bool = False,
+        warehouse_methods: MethodOptions | None = None,
     ) -> None:
+        if warehouse_methods and not supervision:
+            raise ValueError("Warehouse method selection requires workflow support")
+        self.warehouse_methods = method_catalog(warehouse_methods)
         if supervision and (not targets or "Mac mini" not in targets):
             raise ValueError("Supervision requires an options-aware Mac mini target")
         self.supervision = supervision
@@ -156,13 +160,14 @@ class Session:
         if opts is None:
             opts = self.options.copy()
             if not local:
-                for key in WORKFLOW:
+                for key in WORKFLOW.keys() | self.warehouse_methods.keys():
                     opts.pop(key, None)
+        methods = self.warehouse_methods if local else {}
         if (
             not isinstance(host, str)
             or host not in self.targets
             or not isinstance(opts, dict)
-            or opts.keys()
+            or opts.keys() - methods.keys()
             not in (
                 DEFAULTS.keys(),
                 DEFAULTS.keys() - {"guidance"},
@@ -174,6 +179,9 @@ class Session:
         opts = {**EXPERIMENT, **opts}
         if local:
             opts = {**WORKFLOW, **opts}
+            for field, names in methods.items():
+                if opts.setdefault(field, names[0]) not in names:
+                    raise ValueError("Unsupported warehouse method")
             if opts["safety"] not in ("supervised", "legacy") or opts["reasoning"] not in (
                 "baseline",
                 "agent",
@@ -267,6 +275,7 @@ class Session:
                 generation=self.generation,
                 targets=list(self.targets),
                 supervision=self.supervision,
+                warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
                 options=self.options,
                 environments=self.environments,
@@ -605,8 +614,16 @@ def serve(
     policies: list[str] | None = None,
     experiments: Experiments | None = None,
     supervision: bool = False,
+    warehouse_methods: MethodOptions | None = None,
 ) -> None:
-    session = Session(factory, Library(root), targets, policies, supervision=supervision)
+    session = Session(
+        factory,
+        Library(root),
+        targets,
+        policies,
+        supervision=supervision,
+        warehouse_methods=warehouse_methods,
+    )
     with server(
         session, port, origin=origin, login=login, previews=previews, experiments=experiments
     ) as http:

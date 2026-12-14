@@ -6,6 +6,7 @@ from threading import Thread
 import pytest
 
 from robotics_viz.studio import PAGES, Library, Record, Session, server
+from robotics_viz.warehouse import METHOD_FIELDS
 
 
 class Body:
@@ -122,6 +123,9 @@ class Cart:
         )
         if "safety" in self.options:
             frame.update(
+                warehouse_methods={k: self.options[k] for k in METHOD_FIELDS if k in self.options},
+                controller=self.options.get("controller"),
+                guidance=self.options.get("guidance"),
                 safety=dict(
                     mode=self.options["safety"],
                     velocity=[0, 0],
@@ -267,7 +271,7 @@ def test_recorded_model_usage(tmp_path: Path, width: int) -> None:
                 ("injected", "Injected"),
             ):
                 cart = Cart("crossing", 41, {**options, "reasoning": "agent"})
-                frames = [cart.step(), cart.step()]
+                frames = [cart.step(), cart.step(), cart.step()]
                 name = provider + '-example<img src="https://example.invalid/leak">'
                 for i, frame in enumerate(frames):
                     frame["reasoning"] = "model"
@@ -281,6 +285,15 @@ def test_recorded_model_usage(tmp_path: Path, width: int) -> None:
                         input_tokens=125 * i,
                         output_tokens=6 * i,
                     )
+                    if i:
+                        frame["agent"]["reason"] = (
+                            "Policy selection" if i == 1 else "Policy fallback"
+                        )
+                        frame["agent"]["model"].update(
+                            call_index=1,
+                            probabilities={"hold": 0.7, "replan": 0.3},
+                            confidence=0.65,
+                        )
                 meta = library.save("crossing", 41, frames, "Offline", options)
                 page.goto(base + f"/reasoning#run={meta['id']}&frame=0")
                 page.wait_for_selector('#modelCalls:text-is("0 / 1")')
@@ -288,12 +301,20 @@ def test_recorded_model_usage(tmp_path: Path, width: int) -> None:
                 assert page.inner_text("#modelName") == name
                 assert page.locator("#modelAudit img").count() == 0
                 assert page.inner_text("#modelInput") == "0"
+                assert not page.is_visible("#modelDecision")
                 assert page.inner_text("#auditAction") == display + " model · hold"
                 page.click("#stepOnce")
                 page.wait_for_selector('#modelCalls:text-is("1 / 1")')
                 assert page.inner_text("#modelStatus") == "used"
                 assert page.inner_text("#modelInput") == "125"
                 assert page.inner_text("#modelOutput") == "6"
+                assert page.inner_text("#modelHold") == "70.0%"
+                assert page.inner_text("#modelReplan") == "30.0%"
+                assert page.inner_text("#modelConfidence") == "65.0%"
+                assert page.inner_text("#modelDecisionTitle") == "Decision · call 1"
+                page.click("#stepOnce")
+                page.wait_for_selector("#modelDecision", state="hidden")
+                assert page.text_content("#modelConfidence") == ""
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.goto(base + f"/control#run={meta['id']}&frame=1")
                 page.wait_for_selector("#modelAudit")
@@ -308,3 +329,183 @@ def test_recorded_model_usage(tmp_path: Path, width: int) -> None:
         finally:
             http.shutdown()
             worker.join()
+
+
+MENU = {
+    "estimation": ["median", "trimmed-mean"],
+    "belief": ["gaussian", "robust"],
+    "perception": ["standard", "calibrated", "fixed-gap"],
+    "prediction": ["adaptive", "linear", "quadratic"],
+    "planning": ["reactive", "pass-memory"],
+}
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_method_pages(tmp_path: Path, width: int) -> None:
+    api = pytest.importorskip("playwright.sync_api")
+    from robotics_viz.experiments import Experiments
+    from robotics_viz.methods import methods
+
+    # Install the deterministic CPU geometry fixture under each route to check routing.
+    packages = {
+        "simulation": "robotics-sim",
+        "slam": "slam-baselines",
+        "perception": "perception-lab",
+        "prediction": "prediction-lab",
+        "belief": "robotics-belief",
+        "reasoning": "reasoning-lab",
+        "planning": "motion-planning-lab",
+        "control": "control-lab",
+        "runtime": "robotics-runtime",
+        "compute": "robotics-bench",
+        "datasets": "robotics-viz",
+    }
+    experiments = Experiments({name: methods() for name in packages.values()})
+    session = Session(
+        lambda m, s: Body(),
+        Library(tmp_path),
+        {"Mac mini": Cart, "Testbench": Cart},
+        supervision=True,
+        warehouse_methods=MENU,
+    )
+    with server(session, 0, experiments=experiments) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+            mobile = width == 390
+            page = browser.new_page(
+                viewport={"width": width, "height": 850}, is_mobile=mobile, has_touch=mobile
+            )
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            base = f"http://127.0.0.1:{http.server_port}"
+            page.goto(base + "/")
+            click = page.tap if mobile else page.click
+
+            def navigate(key: str) -> None:
+                if mobile:
+                    page.select_option("#workspace", key)
+                else:
+                    click(f'#pages [data-page="{key}"]')
+                page.wait_for_url(base + "/" + key)
+
+            for key, package in packages.items():
+                navigate(key)
+                click("#methodBench summary")
+                page.wait_for_selector("#benchForm")
+                assert page.input_value("#benchPackage") == package
+                if key == "perception":
+                    click("#benchChoices label:first-child")
+                    page.fill("#benchSeed", "73")
+                if key == "datasets":
+                    click("#benchSubmit")
+                    page.wait_for_selector("#benchResults")
+                    assert "robotics-viz" in page.inner_text("#benchSummary")
+                    assert "rmse m" in page.inner_text("#benchTable")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert session.generation == 1 and len(session.frames) == 1
+            navigate("perception")
+            page.reload()
+            click("#methodBench summary")
+            page.wait_for_selector("#benchForm")
+            assert page.input_value("#benchSeed") == "73"
+            assert page.locator("#benchChoices input:checked").count() == 2
+            assert not page.is_visible("#benchResults")
+            for key, names in MENU.items():
+                navigate("slam" if key == "estimation" else key)
+                page.select_option("#method-" + key, names[-1])
+            navigate("reasoning")
+            page.select_option("#method-reasoning", "agent")
+            assert page.is_disabled("#method-safety")
+            navigate("control")
+            page.select_option("#method-controller", "mpc")
+            assert page.input_value("#controller") == "mpc"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            click("#applyMethods")
+            page.wait_for_selector("#applyMethods:disabled")
+            page.wait_for_selector('#currentMethods:has-text("MPC")')
+            assert session.options["reasoning"] == "agent"
+            assert session.options["controller"] == "mpc"
+            assert session.generation == 2
+            assert session.frames[0]["warehouse_methods"] == {k: v[-1] for k, v in MENU.items()}
+            navigate("slam")
+            assert page.input_value("#method-estimation") == "trimmed-mean"
+            assert "Trimmed mean" in page.inner_text("#details")
+            page.select_option("#host", "Testbench")
+            assert not page.is_visible("#liveMethods")
+            click("#load")
+            page.wait_for_selector('#subtitle:has-text("TESTBENCH")')
+            assert not session.options.keys() & MENU.keys()
+            assert not errors
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()
+
+
+def test_warehouse_menu_and_frame_confirmation(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    class Unconfirmed(Cart):
+        def step(self) -> Record:
+            frame = super().step()
+            if self.tick or self.mode_changed:
+                frame.pop("warehouse_methods", None)
+            return frame
+
+        mode_changed = False
+
+    library = Library(tmp_path)
+    session = Session(
+        lambda m, s: Body(),
+        library,
+        {"Mac mini": Unconfirmed, "Testbench": Cart},
+        supervision=True,
+        warehouse_methods=MENU,
+    )
+    state = session.state()
+    assert state["warehouse_methods"] == MENU
+    state["warehouse_methods"]["belief"].clear()
+    assert session.warehouse_methods == MENU
+    assert state["frame"]["warehouse_methods"] == {k: v[0] for k, v in MENU.items()}
+    for bad in (
+        {"estimation": "external:factory"},
+        {"belief": True},
+        {"planning": "dijkstra"},
+        {"prediction": "model"},
+        {"perception": ["standard"]},
+        {"plugin": "unsafe:path"},
+    ):
+        with pytest.raises(ValueError):
+            session.reset("crossing", 1, options={**session.options, **bad})
+    for mode, target in (("ant", "Mac mini"), ("crossing", "Testbench")):
+        with pytest.raises(ValueError):
+            session.reset(mode, 1, target, {**DEFAULTS, "perception": "calibrated"})
+    assert session.generation == 1
+    # An older client can still use the previous schema and receives defaults.
+    session.reset("changed", 1, options=DEFAULTS)
+    assert session.options["prediction"] == "adaptive"
+    verified = session.state()
+    Unconfirmed.mode_changed = True
+    with pytest.raises(RuntimeError, match="confirm selected"):
+        session.reset("crossing", 2, options={**session.options, "estimation": "trimmed-mean"})
+    assert session.state() == verified
+    with pytest.raises(RuntimeError, match="confirm selected"):
+        session.advance()
+    assert session.error and len(session.frames) == 1
+    for invalid in (
+        {"belief": []},
+        {"reasoning": ["model"]},
+        {"planning": ["path:provider"]},
+        {"prediction": ["a", "a"]},
+    ):
+        with pytest.raises(ValueError):
+            Session(
+                lambda m, s: Body(),
+                library,
+                {"Mac mini": Cart},
+                supervision=True,
+                warehouse_methods=invalid,
+            )
