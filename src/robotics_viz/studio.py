@@ -116,18 +116,30 @@ TRIAL_SETTINGS = {
     "payload": (0.0, 0.02, 0.05, 0.1),
     "impulse_y": (0.0, -15.0, 15.0),
 }
+OFFSETS = (0.0, -0.05, -0.02, 0.02, 0.05)
+PUSH_STEPS = (40, 20, 55, 70, 80, 95, 100)
 
 
-def _check_frame(frame: Record, options: Record) -> None:
+def _check_frame(frame: Record, options: Record, previous_steps: int = 0) -> None:
     check_audit(frame, options)
     if "backend" in options and "safety" not in options:
         if frame.get("backend") != options["backend"] or frame.get("decision") != options["policy"]:
             raise RuntimeError("Worker did not confirm body controls")
     if "friction" in options:
         impulse = options.get("impulse_y", 0)
+        step = options.get("impulse_step", 40)
+        steps = frame.get("steps")
         measurements = [*TRIAL_SETTINGS, "payload_kg", "control_rms", "applied_y"]
-        if frame.get("estimated_payload") is not None:
-            measurements.append("estimated_payload")
+        if "payload_offset_m" in options:
+            measurements.append("payload_offset_m")
+        for key in (
+            "estimated_payload",
+            "identified_payload",
+            "identified_offset_m",
+            "contact_ratio",
+        ):
+            if frame.get(key) is not None:
+                measurements.append(key)
         for key in measurements:
             value = frame.get(key)
             if (
@@ -138,13 +150,19 @@ def _check_frame(frame: Record, options: Record) -> None:
                 raise RuntimeError("Worker did not confirm trial measurements")
         if (
             frame["friction"] != options["friction"]
+            or (
+                options["policy"] == "traction"
+                and frame.get("traction_mode") not in ("sampling", "sprint", "low", "blend")
+            )
             or frame["payload"] != options["payload"]
             or frame["impulse_y"] != impulse
             or frame["control_rms"] < 0
             or frame["payload_kg"] < 0
             or bool(frame["payload_kg"]) != bool(options["payload"])
-            or (impulse and type(frame.get("steps")) is not int)
-            or frame["applied_y"] != (impulse if frame.get("steps") == 40 else 0)
+            or frame.get("payload_offset_m", 0) != options.get("payload_offset_m", 0)
+            or ("impulse_step" in options and frame.get("impulse_step") != step)
+            or (impulse and (type(steps) is not int or steps < previous_steps))
+            or frame["applied_y"] != (impulse if impulse and previous_steps < step <= steps else 0)
         ):
             raise RuntimeError("Worker did not confirm trial settings")
 
@@ -164,6 +182,7 @@ class Session:
         heading_control: bool = False,
         body_trials: bool = False,
         locomotion: bool = False,
+        disturbances: bool = False,
         warehouse_methods: MethodOptions | None = None,
     ) -> None:
         if warehouse_methods and not supervision:
@@ -179,7 +198,11 @@ class Session:
             raise ValueError("Body trials require body controls")
         if locomotion and not body_trials:
             raise ValueError("Locomotion requires body trials")
+        if disturbances and not body_trials:
+            raise ValueError("Disturbances require body trials")
+        self.disturbances = disturbances
         self.locomotion = locomotion
+        self.traction = locomotion and "traction" in (policies or [])
         self.body_trials = body_trials
         self.heading_control = heading_control
         self.body_controls = body_controls
@@ -189,6 +212,8 @@ class Session:
             self.policies.append("tqc-ramp")
         if body_trials and "tqc" in self.policies:
             variants = TRIAL_POLICIES + LOCOMOTION_POLICIES if locomotion else TRIAL_POLICIES
+            if locomotion and disturbances:
+                variants += ("tqc-identify",)
             self.policies.extend(name for name in variants if name in (policies or []))
         self._accepts_options = bool(targets)
         self.targets: dict[str, Target] = targets or {
@@ -221,6 +246,8 @@ class Session:
         trials = body and self.body_trials and mode in ("ant", "humanoid")
         sprint = trials and self.locomotion and mode == "ant"
         heavier_load = trials and self.locomotion and mode == "humanoid"
+        adjustable = trials and self.disturbances and mode == "humanoid"
+        extras = {"payload_offset_m", "impulse_step"}
         fields = {"friction", "payload"} if trials else set()
         if trials and mode == "humanoid":
             fields.add("impulse_y")
@@ -231,6 +258,8 @@ class Session:
             allowed.append("stride")
         if sprint:
             allowed.append("sprint")
+            if self.traction:
+                allowed.append("traction")
         if body and mode in ("ant", "swimmer"):
             allowed.append("gait")
         if body and mode == "ant" and self.heading_control:
@@ -240,6 +269,9 @@ class Session:
             opts = self.options.copy()
             for key in TRIAL_SETTINGS.keys() - fields:
                 opts.pop(key, None)
+            if not adjustable:
+                for key in extras:
+                    opts.pop(key, None)
             if self.mode in MODES and not local:
                 for key in WORKFLOW.keys() | self.warehouse_methods.keys():
                     opts.pop(key, None)
@@ -258,7 +290,11 @@ class Session:
             not isinstance(host, str)
             or host not in self.targets
             or not isinstance(opts, dict)
-            or opts.keys() - methods.keys() - fields - ({"backend"} if body else set())
+            or opts.keys()
+            - methods.keys()
+            - fields
+            - (extras if adjustable else set())
+            - ({"backend"} if body else set())
             not in (
                 DEFAULTS.keys(),
                 DEFAULTS.keys() - {"guidance"},
@@ -270,11 +306,26 @@ class Session:
         opts = {**EXPERIMENT, **opts}
         for key in fields:
             values = TRIAL_SETTINGS[key]
+            if key == "friction" and self.disturbances:
+                values += (0.3, 0.5)
             if key == "payload" and heavier_load:
                 values += HUMANOID_PAYLOADS
             value = opts.setdefault(key, values[0])
             if type(value) not in (int, float) or value not in values:
                 raise ValueError("Invalid trial setting")
+        if adjustable:
+            if opts["impulse_y"]:
+                step = opts.setdefault("impulse_step", 40)
+                if type(step) is not int or step not in PUSH_STEPS:
+                    raise ValueError("Invalid impulse step")
+            elif "impulse_step" in opts:
+                raise ValueError("Choose a nonzero impulse before setting its step")
+            if opts["payload"]:
+                offset = opts.setdefault("payload_offset_m", 0.0)
+                if type(offset) not in (int, float) or offset not in OFFSETS:
+                    raise ValueError("Invalid payload offset")
+            elif "payload_offset_m" in opts:
+                raise ValueError("Choose a payload before setting its offset")
         if body and opts.setdefault("backend", "cpp") not in ("cpp", "python"):
             raise ValueError("Invalid body backend")
         if local:
@@ -350,7 +401,7 @@ class Session:
             start = time.monotonic()
             cpu = time.process_time()
             frame: Record = dict(self.episode.step(), run_id=self.run_id)
-            _check_frame(frame, self.options)
+            _check_frame(frame, self.options, self.frames[-1].get("steps", 0))
             frame["server_cpu_ms"] = (time.process_time() - cpu) * 1000
             frame["server_step_ms"] = (time.monotonic() - start) * 1000
             if hasattr(os, "getloadavg"):
@@ -379,6 +430,8 @@ class Session:
                 heading_control=self.heading_control,
                 body_trials=self.body_trials,
                 locomotion=self.locomotion,
+                disturbances=self.disturbances,
+                traction=self.traction,
                 warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
                 options=self.options,
@@ -722,6 +775,7 @@ def serve(
     heading_control: bool = False,
     body_trials: bool = False,
     locomotion: bool = False,
+    disturbances: bool = False,
     warehouse_methods: MethodOptions | None = None,
 ) -> None:
     session = Session(
@@ -734,6 +788,7 @@ def serve(
         heading_control=heading_control,
         body_trials=body_trials,
         locomotion=locomotion,
+        disturbances=disturbances,
         warehouse_methods=warehouse_methods,
     )
     with server(
