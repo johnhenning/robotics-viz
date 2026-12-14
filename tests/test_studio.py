@@ -832,3 +832,67 @@ def test_local_locomotion_requires_supported_worker(tmp_path: Path) -> None:
     estimate = None
     live.reset("ant", 45)
     assert live.options["payload"] == 0 and live.options["policy"] == "passive"
+
+
+def test_disturbance_timing_and_offset(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    overrides: Record = {}
+
+    class Runner(Fixture):
+        def __init__(self, mode: str, seed: int, opts: Record) -> None:
+            super().__init__(mode, seed)
+            self.opts = opts
+
+        def step(self) -> Record:
+            f = super().step()
+            if "backend" in self.opts:
+                f.update(
+                    self.opts,
+                    decision=self.opts["policy"],
+                    steps=[0, 54, 56][f["tick"]],
+                    control_rms=0.1,
+                    applied_y=-15 if f["tick"] == 2 else 0,
+                    payload_kg=4.2,
+                )
+                f.update(overrides)
+            return f
+
+    lib = Library(tmp_path)
+    targets: dict[str, Target] = {"Mac mini": Runner, "Testbench": Runner}
+    settings = dict(DEFAULTS, payload=0.1, payload_offset_m=0.05, impulse_step=55, impulse_y=-15)
+    legacy = Session(Fixture, lib, targets, body_controls=True, body_trials=True)
+    assert not legacy.state()["disturbances"]
+    with pytest.raises(ValueError):
+        legacy.reset("humanoid", 41, options=settings)
+    s = Session(Fixture, lib, targets, body_controls=True, body_trials=True, disturbances=True)
+    for mode, host, changes in (
+        ("ant", "Mac mini", {}),
+        ("humanoid", "Testbench", {}),
+        ("humanoid", "Mac mini", {"payload": 0}),
+        ("humanoid", "Mac mini", {"impulse_y": 0}),
+        ("humanoid", "Mac mini", {"payload_offset_m": 0.06}),
+        ("humanoid", "Mac mini", {"payload_offset_m": float("nan")}),
+        ("humanoid", "Mac mini", {"impulse_step": True}),
+        ("humanoid", "Mac mini", {"impulse_step": 81}),
+        ("humanoid", "Mac mini", {"policy": "tqc-identify"}),
+    ):
+        with pytest.raises(ValueError):
+            s.reset(mode, 41, host, settings | changes)
+    for key, value in (
+        ("payload_offset_m", 0),
+        ("impulse_step", 40),
+        ("identified_offset_m", float("inf")),
+    ):
+        overrides[key] = value
+        with pytest.raises(RuntimeError):
+            s.reset("humanoid", 41, options=settings)
+        overrides.clear()
+    s.reset("humanoid", 41, options=settings)
+    s.advance()
+    s.advance()
+    assert [f["applied_y"] for f in s.frames] == [0, 0, -15]
+    meta = s.command(dict(op="save", generation=s.generation))
+    assert lib.read(meta["id"])["frames"][-1]["payload_offset_m"] == 0.05
+    s.reset("humanoid", 41, "Testbench")
+    assert s.options == DEFAULTS

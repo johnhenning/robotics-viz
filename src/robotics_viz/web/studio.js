@@ -54,10 +54,11 @@ const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
 const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
 const localBody = () =>
   live?.body_controls && $("host").value === "Mac mini" && bodies.includes(draftMode());
-const locomotionPolicies = ["tqc-track", "tqc-load"];
+const locomotionPolicies = ["tqc-track", "tqc-load", "tqc-identify"];
 const trialPolicies = ["tqc-soft", "tqc-ballast", "tqc-mirror", ...locomotionPolicies];
-const trialDefaults = { friction: 1, payload: 0, impulse_y: 0 };
+const trialDefaults = { friction: 1, payload: 0, impulse_y: 0, payload_offset_m: 0, impulse_step: 40 };
 const trials = () => localBody() && live?.body_trials && ["ant", "humanoid"].includes(draftMode());
+const adjustable = () => trials() && live?.disturbances && draftMode() === "humanoid";
 const workflow = () => live?.supervision && localCart();
 let warehouseDraft = {};
 for (const button of $("jog").querySelectorAll("button"))
@@ -84,6 +85,8 @@ function options() {
     ...(localBody() ? { backend: $("bodyBackend").value } : {}),
     ...(trials() ? { friction: +$("friction").value, payload: +$("payload").value } : {}),
     ...(trials() && draftMode() === "humanoid" ? { impulse_y: +$("impulse_y").value } : {}),
+    ...(adjustable() && +$("payload").value ? { payload_offset_m: +$("payload_offset_m").value } : {}),
+    ...(adjustable() && +$("impulse_y").value ? { impulse_step: +$("impulse_step").value } : {}),
   };
 }
 const rampNote = "Experimental heading ramp. The same TQC weights receive a gradually rotated " +
@@ -96,6 +99,12 @@ function bodyPolicyNote(policy) {
   if (policy === "tqc-load")
     return "Experimental estimate of centered ballast from position and velocity during " +
       "the first motion. Tested with 12–15% payloads. Use TQC · Run for unloaded trials.";
+  if (policy === "tqc-identify")
+    return "Experimental mass and position estimates from the first motion. Compare with a " +
+      "10–15% load. The diagnostic leaves TQC · Load estimate motor commands unchanged.";
+  if (policy === "traction")
+    return "Experimental Ant gait. After 64 steps, contact forces select a gait. " +
+      "Try 80% effort on slick ground. Check lateral drift as well as distance.";
   if (policy === "tqc-mirror")
     return "Experimental recovery. When lateral velocity falls below −0.85 m/s, the policy " +
       "swaps left and right for the rest of the run. Try a −15 N·s push and check drift.";
@@ -126,6 +135,7 @@ const policyNames = {
   "tqc-mirror": "TQC · Mirror recovery",
   "tqc-track": "TQC · Recovery tracking",
   "tqc-load": "TQC · Load estimate",
+  "tqc-identify": "TQC · Load position",
   "tqc-soft": "TQC · Soft start",
   "tqc-ballast": "TQC · Payload compensation",
   ppo: "PPO · Hugging Face",
@@ -448,6 +458,12 @@ function settings() {
   const sprint = selector.querySelector('option[value="sprint"]');
   const highEffort = $("effort").querySelector('option[value="0.8"]');
   sprint.hidden = sprint.disabled = stride.disabled || !live?.locomotion;
+  const traction = selector.querySelector('option[value="traction"]');
+  traction.hidden = traction.disabled = sprint.disabled || !live?.traction;
+  for (const surface of $("friction").querySelectorAll("[data-surface]")) {
+    surface.hidden = surface.disabled = !trials() || !live?.disturbances;
+    if (surface.disabled && surface.selected) $("friction").value = "1";
+  }
   highEffort.hidden = highEffort.disabled = sprint.disabled;
   if (highEffort.disabled && highEffort.selected) $("effort").value = "0.3";
   for (const option of $("payload").querySelectorAll("[data-heavy]")) {
@@ -456,6 +472,12 @@ function settings() {
   }
   for (const key of Object.keys(trialDefaults))
     $(key).parentElement.hidden = !trials() || (key === "impulse_y" && !humanoid);
+  $("impulseLabel").textContent = adjustable() ? "Y impulse" : "Y impulse · step 40";
+  for (const [key, parent] of [["payload_offset_m", "payload"], ["impulse_step", "impulse_y"]]) {
+    const control = $(key);
+    control.parentElement.hidden = !adjustable() || !+$(parent).value;
+    if (control.parentElement.hidden) control.value = String(trialDefaults[key]);
+  }
   for (const option of selector.querySelectorAll("[data-trained]"))
     option.disabled = option.hidden = !humanoid || (option.value === "tqc-ramp" && !localBody())
       || (trialPolicies.includes(option.value) && !trials())
@@ -469,7 +491,9 @@ function settings() {
     $("bodyOptions").insertBefore(label, $("effort").parentElement);
   $("effort").parentElement.hidden = learned;
   $("policyInfo").textContent = bodyPolicyNote(selector.value) +
-    (learned ? " The policy uses feedback from 348 observations to control 17 joints." : "");
+    (["tqc-load", "tqc-identify"].includes(selector.value)
+      ? " The worker reconstructs the actor inputs from 45 state values and its previous command."
+      : learned ? " The policy uses feedback from 348 observations to control 17 joints." : "");
   $("navOptions").hidden = $("modes").hidden = isBody;
   $("bodyOptions").hidden = !isBody;
   $("settingTitle").textContent = isBody ? "Actuation" : "Scenario";
@@ -1359,9 +1383,26 @@ function trialDetails(f, mode) {
     "Effort RMS": decimal(f.control_rms, 3),
   };
   if (mode === "humanoid" && Number.isFinite(f.estimated_payload))
-    details["Estimated payload"] = decimal(100 * f.estimated_payload, 1) + "%";
+    details[f.decision === "tqc-identify" ? "Control estimate" : "Estimated payload"] =
+      decimal(100 * f.estimated_payload, 1) + "%";
+  if (f.decision === "tqc-identify") {
+    details["Identified load"] = Number.isFinite(f.identified_payload)
+      ? decimal(100 * f.identified_payload, 2) + "%" : "—";
+    details["Estimated position"] = Number.isFinite(f.identified_offset_m)
+      ? decimal(100 * f.identified_offset_m, 2) + " cm" : "—";
+  }
+  if (mode === "ant" && f.traction_mode) {
+    details["Gait"] = ({sampling:"Sampling", sprint:"Sprint", low:"Low grip", blend:"Blend"})[f.traction_mode];
+    details["Contact ratio"] = Number.isFinite(f.contact_ratio) ? decimal(f.contact_ratio, 3) : "—";
+  }
+  if (mode === "humanoid" && f.payload && Number.isFinite(f.payload_offset_m)) {
+    const offset = f.payload_offset_m;
+    details["Payload position"] = offset === 0 ? "Centered" :
+      Math.round(Math.abs(offset) * 100) + " cm " + (offset > 0 ? "forward" : "back");
+  }
   if (mode === "humanoid" && [f.impulse_y, f.applied_y].every(Number.isFinite)) {
     details["Y impulse"] = f.impulse_y + " N·s";
+    if (f.impulse_y && Number.isInteger(f.impulse_step)) details["Push step"] = String(f.impulse_step);
     details["Applied Y"] = f.applied_y + " N·s";
   }
   return details;
@@ -1530,6 +1571,7 @@ function inspectFrame(f) {
           : f.decision === "heading" ? "Ant heading feedback"
           : f.decision === "stride" ? "Ant stride feedback"
           : f.decision === "sprint" ? "Ant sprint feedback"
+          : f.decision === "traction" ? "Ant traction feedback"
           : "Open-loop actuation",
         f.body
           ? {
