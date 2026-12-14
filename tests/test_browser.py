@@ -261,6 +261,7 @@ def test_recorded_model_usage(tmp_path: Path, width: int) -> None:
             options = {"reasoning": "model", "safety": "supervised"}
             for provider, display in (
                 ("openai", "OpenAI"),
+                ("chatgpt", "ChatGPT plan"),
                 ("anthropic", "Anthropic"),
                 ("test", "Test"),
                 ("injected", "Injected"),

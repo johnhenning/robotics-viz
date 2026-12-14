@@ -1103,6 +1103,7 @@ function trace(frames, label, value) {
 }
 const providerNames = new Map([
   ["openai", "OpenAI"],
+  ["chatgpt", "ChatGPT plan"],
   ["anthropic", "Anthropic"],
   ["test", "Test"],
   ["injected", "Injected"],
