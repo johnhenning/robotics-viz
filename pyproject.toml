@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "robotics-viz"
 version = "0.1.0"
 requires-python = ">=3.14,<3.15"
-dependencies = ["numpy>=2.3.3,<3", "pyarrow>=22,<26", "rerun-sdk==0.33.1"]
+dependencies = ["numpy>=2.3.3,<3", "pyarrow>=22,<26", "rerun-sdk==0.33.1", "robolab-methods @ git+https://github.com/johnhenning/robotics-core.git@f896371374e541a0773c1a7c9e1d1441df443a6a#subdirectory=methods"]
 
 [dependency-groups]
 browser = [
@@ -28,3 +28,6 @@ python-version = "3.14"
 
 [tool.setuptools.package-data]
 robotics_viz = ["web/*.html", "web/*.js", "web/*.css"]
+
+[project.scripts]
+robotics-viz = "robotics_viz.methods:main"

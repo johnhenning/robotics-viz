@@ -149,3 +149,25 @@ access controls. Each file starts with RDC1, a little-endian uint32 frame number
 and two float64 capture timestamps in seconds (RGB then depth). Each following
 point has three signed int16 camera coordinates in millimetres and three RGB
 bytes. At most 4,800 points per frame. This is single-view geometry.
+
+## Compare trajectory simplification
+
+Run three headless CPU methods on the same simulated 30 Hz 3D trajectory.
+
+```sh
+uv run --locked robotics-viz methods
+uv run --locked robotics-viz run --method adaptive --seed 41
+uv run --locked robotics-viz compare --methods uniform arc-length adaptive --seed 41
+uv run --locked robotics-viz benchmark --repeats 5
+```
+
+Pass `--config FILE` with JSON such as `{"samples":360,"vertices":32}`. Use
+8–4096 samples and 2–256 vertices, up to the sample count. Each method keeps
+both endpoints. Uniform selects by time, arc-length by distance, and adaptive
+repeatedly splits the interval with the largest position error at a source time.
+
+Each result pairs `details.geometry` (XYZ metres) with source frame
+`details.indices`. Divide indices by `details.fps` for elapsed seconds.
+Errors compare linear playback against all original samples at their timestamps.
+Payload size measures compact JSON for those three fields. Elapsed time includes
+path generation, simplification and scoring. No browser or GPU rendering is timed.
