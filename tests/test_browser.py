@@ -332,6 +332,7 @@ def test_recorded_model_usage(tmp_path: Path, width: int) -> None:
 
 
 MENU = {
+    "backend": ["cpp", "python"],
     "estimation": ["median", "trimmed-mean"],
     "belief": ["gaussian", "robust"],
     "perception": ["standard", "calibrated", "fixed-gap"],
@@ -414,7 +415,9 @@ def test_method_pages(tmp_path: Path, width: int) -> None:
             assert page.locator("#benchChoices input:checked").count() == 2
             assert not page.is_visible("#benchResults")
             for key, names in MENU.items():
-                navigate("slam" if key == "estimation" else key)
+                navigate({"estimation": "slam", "backend": "simulation"}.get(key, key))
+                if key == "backend":
+                    assert page.input_value("#method-backend") == "cpp"
                 page.select_option("#method-" + key, names[-1])
             navigate("reasoning")
             page.select_option("#method-reasoning", "agent")

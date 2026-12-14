@@ -240,3 +240,9 @@ Recorded model decisions can include hold and replan probabilities and a
 confidence score. These are displayed only on policy selection frames with
 reported scores. They are model outputs without an independent calibration
 guarantee. No network model is available as a live choice.
+
+On compatible local workers, the Simulation page selects the warehouse
+implementation for the next run. The worker advertises `backend` with
+`cpp` first and `python` as the reference. The Belief page shows the
+observed fixes, normalized innovations, planner margin and localization
+gate. Recordings without this evidence keep the original uncertainty view.
