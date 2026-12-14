@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from .experiments import Experiments
+from .warehouse import WORKFLOW, check_audit
 
 Record = dict[str, Any]
 MODES = ("crossing", "original", "traffic", "changed")
@@ -117,7 +118,12 @@ class Session:
         library: Library,
         targets: dict[str, Target] | None = None,
         policies: list[str] | None = None,
+        *,
+        supervision: bool = False,
     ) -> None:
+        if supervision and (not targets or "Mac mini" not in targets):
+            raise ValueError("Supervision requires an options-aware Mac mini target")
+        self.supervision = supervision
         self.policies = [p for p in ("tqc", "ppo") if targets and p in (policies or [])]
         self._accepts_options = bool(targets)
         self.targets: dict[str, Target] = targets or {
@@ -145,7 +151,13 @@ class Session:
         if mode not in self.environments or type(seed) is not int or not 0 <= seed <= 999999:
             raise ValueError("Invalid scenario")
         host = self.target if target is None else target
-        opts = self.options if options is None else options
+        local = self.supervision and host == "Mac mini" and mode in MODES
+        opts = options
+        if opts is None:
+            opts = self.options.copy()
+            if not local:
+                for key in WORKFLOW:
+                    opts.pop(key, None)
         if (
             not isinstance(host, str)
             or host not in self.targets
@@ -155,10 +167,20 @@ class Session:
                 DEFAULTS.keys(),
                 DEFAULTS.keys() - {"guidance"},
                 DEFAULTS.keys() - EXPERIMENT.keys(),
+                DEFAULTS.keys() | WORKFLOW.keys() if local else DEFAULTS.keys(),
             )
         ):
             raise ValueError("Invalid execution target or options")
         opts = {**EXPERIMENT, **opts}
+        if local:
+            opts = {**WORKFLOW, **opts}
+            if opts["safety"] not in ("supervised", "legacy") or opts["reasoning"] not in (
+                "baseline",
+                "agent",
+            ):
+                raise ValueError("Invalid warehouse workflow")
+            if opts["reasoning"] == "agent" and opts["safety"] != "supervised":
+                raise ValueError("The search agent requires supervised safety")
         if opts["obstacle"] not in (
             "scenario",
             "clear",
@@ -192,6 +214,7 @@ class Session:
         episode = self.targets[host](mode, seed, opts.copy())
         try:
             first = episode.step()
+            check_audit(first, opts)
             if opts["guidance"] == "interactive" and first.get("guidance") != "interactive":
                 raise RuntimeError("Target lacks interactive guidance")
             if learned and (
@@ -219,6 +242,7 @@ class Session:
             start = time.monotonic()
             cpu = time.process_time()
             frame: Record = dict(self.episode.step(), run_id=self.run_id)
+            check_audit(frame, self.options)
             frame["server_cpu_ms"] = (time.process_time() - cpu) * 1000
             frame["server_step_ms"] = (time.monotonic() - start) * 1000
             if hasattr(os, "getloadavg"):
@@ -242,6 +266,7 @@ class Session:
                 sequence=self.sequence,
                 generation=self.generation,
                 targets=list(self.targets),
+                supervision=self.supervision,
                 target=self.target,
                 options=self.options,
                 environments=self.environments,
@@ -579,8 +604,9 @@ def serve(
     previews: Path | None = None,
     policies: list[str] | None = None,
     experiments: Experiments | None = None,
+    supervision: bool = False,
 ) -> None:
-    session = Session(factory, Library(root), targets, policies)
+    session = Session(factory, Library(root), targets, policies, supervision=supervision)
     with server(
         session, port, origin=origin, login=login, previews=previews, experiments=experiments
     ) as http:

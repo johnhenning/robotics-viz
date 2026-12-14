@@ -52,10 +52,12 @@ const defaults = {
 };
 const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
 const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
+const workflow = () => live?.supervision && localCart();
 for (const button of $("jog").querySelectorAll("button"))
   button.onclick = () => control("intervene", { command: button.dataset.act });
 function options() {
   return {
+    ...(workflow() ? { reasoning: $("reasoning").value, safety: $("safety").value } : {}),
     ...(localCart()
       ? {
           noise: +$("noise").value,
@@ -90,13 +92,15 @@ function configure(state) {
     if (state.environments.includes(id)) $("environment").add(new Option(modes[id][0], id));
   $("environment").value = bodies.includes(state.mode) ? state.mode : "warehouse";
   for (const id of choices) $(id).value = String(state.options[id]);
+  $("reasoning").value = state.options.reasoning ?? "baseline";
+  $("safety").value = state.options.safety ?? "supervised";
   if (old && old !== state.target) notify("Running on " + state.target);
 }
 function draftMode() {
   if ($("environment").value !== "warehouse") return $("environment").value;
   return bodies.includes(selected) ? "crossing" : selected;
 }
-for (const id of ["host", ...choices]) $(id).onchange = settings;
+for (const id of ["host", "reasoning", "safety", ...choices]) $(id).onchange = settings;
 $("environment").onchange = () => {
   if (draftMode() === "humanoid" && live?.policies?.includes("tqc")) $("policy").value = "tqc";
   settings();
@@ -279,6 +283,15 @@ for (const [id, [name, description]] of Object.entries(modes)) {
 }
 function settings() {
   $("experiments").hidden = !localCart();
+  $("workflow").hidden = !workflow();
+  const agent = $("reasoning").value === "agent";
+  if (agent) $("safety").value = "supervised";
+  $("safety").disabled = agent;
+  $("workflowNote").textContent = agent
+    ? "Experimental local search uses a bounded set of tools. Supervision is required."
+    : $("safety").value === "legacy"
+      ? "Short-range check only. The final velocity filter is off."
+      : "An extra velocity check runs before each simulated step.";
   const isBody = bodies.includes(draftMode());
   const humanoid = draftMode() === "humanoid";
   const selector = $("policy");
@@ -310,7 +323,7 @@ function settings() {
     (draftMode() === live.mode &&
       $("seed").valueAsNumber === live.seed &&
       $("host").value === live.target &&
-      choices.every((id) => options()[id] === live.options[id]));
+      Object.entries(options()).every(([id, value]) => value === live.options[id]));
   $("load").textContent = pending ? "…" : "Load";
 }
 $("seed").required = true;
@@ -568,7 +581,8 @@ function list() {
     labelled(
       b,
       modes[r.mode][0] +
-        (policyNames[r.options?.policy] ? " · " + r.options.policy.toUpperCase() : ""),
+        (policyNames[r.options?.policy] ? " · " + r.options.policy.toUpperCase() : "") +
+        (r.options?.safety ? " · " + r.options.reasoning + " · " + r.options.safety : ""),
       r.source + " · Seed " + r.seed + " · " + r.duration.toFixed(2) + " s",
     );
     const note = document.createElement("small");
@@ -1087,9 +1101,53 @@ function trace(frames, label, value) {
   c.fillStyle = c.strokeStyle;
   c.fill();
 }
+function inspectAudit(f, meta) {
+  const panel = $("audit");
+  panel.hidden = true;
+  const audit = f.safety;
+  // Audit the selected frame, never the editable settings or another session.
+  if (f.body || !audit || audit.mode !== meta.options?.safety ||
+      f.reasoning !== meta.options?.reasoning || !Array.isArray(audit.velocity) ||
+      !Array.isArray(audit.request)) return false;
+  if (!["control", "reasoning"].includes(page)) return true;
+  panel.hidden = false;
+  const agent = f.agent;
+  const actual = Math.hypot(...audit.velocity);
+  const scale = Math.max(1.45, audit.requested_mps, actual);
+  $("auditMode").textContent = audit.mode === "supervised" ? "Supervised" : "Legacy check";
+  $("auditSource").textContent = audit.source + " · " + decimal(audit.age_ns / 1e6, 1) + " ms old";
+  for (const [prefix, speed] of [["request", audit.requested_mps], ["applied", actual]]) {
+    $(prefix + "Speed").textContent = decimal(speed, 3) + " m/s";
+    $(prefix + "Bar").style.width = (100 * speed) / scale + "%";
+  }
+  const gap = Number.isFinite(audit.gap_m) ? decimal(audit.gap_m, 3) + " m" : "unavailable";
+  $("auditNote").textContent = audit.reason + " · Gap " + gap + " · Target " +
+    decimal(audit.target_mps, 3) + " m/s";
+  $("auditAction").textContent = agent
+    ? "Search agent · " + agent.action
+    : "Baseline · " + f.decision;
+  $("auditReason").textContent = agent ? agent.reason : f.reason;
+  const tools = $("auditTools");
+  tools.replaceChildren();
+  $("toolEvidence").hidden = !agent?.tools?.length;
+  $("auditOutput").textContent = agent && $("toolEvidence").open
+    ? JSON.stringify(agent.tools, null, 2)
+    : "";
+  if (agent) {
+    for (const tool of agent.tools) {
+      const badge = document.createElement("span");
+      badge.textContent = tool.name;
+      tools.append(badge);
+    }
+    if (!agent.tools.length) tools.textContent = "No tools used";
+  }
+  return true;
+}
+$("toolEvidence").ontoggle = paint;
 function inspectFrame(f) {
   const frames = replay ? replay.frames.slice(0, index + 1) : observed;
   const meta = replay?.meta ?? live;
+  const audited = inspectAudit(f, meta);
   const source = meta.source ?? meta.target;
   const id = f.run_id || meta.run_id || meta.id || "Session " + meta.generation;
   $("cursor").textContent = "Frame " + f.tick + " · " + decimal(f.t) + " s";
@@ -1203,6 +1261,22 @@ function inspectFrame(f) {
           ". Both columns include samples through the current simulation time or run end. Compare matching scenarios for accuracy.",
       );
     case "control":
+      if (audited)
+        return show(
+          "Velocity audit",
+          {
+            Controller: f.controller,
+            "Requested XY · m/s": vector(f.safety.request),
+            "Applied XY · m/s": vector(f.safety.velocity),
+            "Next XY · m/s": vector(f.action),
+            Source: f.safety.source,
+            Intervention: f.intervention ?? "—",
+            Decision: f.decision,
+            "Filter reason": f.safety.reason,
+          },
+          ["Applied speed · m/s", (g) => g.safety && Math.hypot(...g.safety.velocity)],
+          "Request and applied velocity cover the interval ending at this frame. Next XY is the new controller request, before any queue delay or manual override.",
+        );
       if (f.actor_sha256)
         return show(
           "Humanoid feedback policy",
@@ -1238,7 +1312,7 @@ function inspectFrame(f) {
         f.body ? reward : ["Command speed · m/s", speed],
         f.body
           ? "Open-loop signal for this run."
-          : "Requested velocities in map axes · simulated cart only",
+          : "Velocities in map axes · simulated cart only. No safety audit available for this frame.",
       );
   }
   if (f.body)
@@ -1324,10 +1398,14 @@ function inspectFrame(f) {
         "Spread is twice the root of summed XY variances. Reference error uses simulator truth. Older runs omit axis variances.",
       );
     case "reasoning": {
-      const changes = frames.filter((g, i) => !i || g.decision !== frames[i - 1].decision);
+      const decision = (g) => g.agent?.action ?? g.decision;
+      const changes = frames.filter((g, i) => !i || decision(g) !== decision(frames[i - 1]));
       return show(
-        "Decision history",
+        audited && f.agent ? "Search agent decisions" : "Decision history",
         {
+          ...(audited && f.agent
+            ? { Policy: f.agent.policy, Action: f.agent.action, "Tools used": f.agent.tools.length }
+            : {}),
           Current: f.decision,
           Reason: f.reason,
           Guidance: f.guidance ?? "local",
@@ -1335,12 +1413,12 @@ function inspectFrame(f) {
           "Recovery ticks": f.task?.recovery_ticks,
           "Yield to track": f.hazard,
           "Since · s": decimal(changes.at(-1).t),
-          Previous: changes.at(-2)?.decision,
+          Previous: changes.length > 1 ? decision(changes.at(-2)) : "—",
         },
         ["Moving tracks", moving],
-        changes
+        (audited ? "" : "No agent audit available. ") + changes
           .slice(-5)
-          .map((g) => decimal(g.t) + " s · " + g.decision)
+          .map((g) => decimal(g.t) + " s · " + decision(g))
           .join("  →  "),
       );
     }
