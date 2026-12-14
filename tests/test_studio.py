@@ -1,0 +1,145 @@
+import json
+from http.client import HTTPConnection
+from pathlib import Path
+from threading import Thread
+
+import pytest
+
+from robotics_viz.studio import Library, Record, Session, server
+
+
+class Fixture:
+    def __init__(self, mode: str, seed: int) -> None:
+        self.i = 0
+
+    def step(self) -> Record:
+        self.i += 1
+        return {"tick": self.i - 1, "t": self.i / 30, "done": "goal" if self.i == 3 else None}
+
+    def close(self) -> None:
+        pass
+
+
+def test_commands_and_snapshot(tmp_path: Path) -> None:
+    s = Session(Fixture, Library(tmp_path))
+
+    def control(op: str, **kwargs: object) -> Record:
+        return s.command({"op": op, "generation": 1, **kwargs})
+
+    control("start")
+    with pytest.raises(ValueError):
+        control("step")
+    control("pause")
+    assert control("speed", speed=0.5)["speed"] == 0.5
+    with pytest.raises(ValueError):
+        control("speed", speed=True)
+    control("step")
+    meta = control("save")
+    assert control("step")["frame"]["done"] == "goal"
+    assert len(s.library.read(meta["id"])["frames"]) == 2
+    assert s.library.catalog() == [meta]
+    with pytest.raises(FileNotFoundError):
+        s.library.read("../else")
+    with pytest.raises(ValueError):
+        control("start")
+    assert control("reset", mode="traffic", seed=10)["frame"]["tick"] == 0
+    with pytest.raises(ValueError):
+        control("start")
+
+
+def test_loopback_and_proxy_guards(tmp_path: Path) -> None:
+    session = Session(Fixture, Library(tmp_path))
+    with server(session, 0, origin="https://robot.test:8443", login="owner") as http:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+
+            def visit(path: str, post: bool = False, **headers: str) -> int:
+                c = HTTPConnection("127.0.0.1", http.server_port, timeout=3)
+                try:
+                    c.request(
+                        "POST" if post else "GET",
+                        path,
+                        json.dumps(dict(op="step", generation=1)) if post else None,
+                        headers,
+                    )
+                    response = c.getresponse()
+                    response.read()
+                    return response.status
+                finally:
+                    c.close()
+
+            assert visit("/api/state") == 200
+            assert visit("/api/state", Host="other.test") == 403
+            assert visit("/api/recordings/../../etc/passwd") == 404
+            assert visit("/api/control", True) == 403
+            req = {
+                "Host": "robot.test:8443",
+                "Tailscale-User-Login": "guest",
+                "Content-Type": "application/json",
+                "Origin": "https://robot.test:8443",
+                "X-Simulation": "1",
+            }
+            assert visit("/api/state", **req) == 403
+            req["Tailscale-User-Login"] = "owner"
+            assert visit("/api/control", True, **req) == 200
+            req["Origin"] = "https://other.test"
+            assert visit("/api/control", True, **req) == 403
+            assert session.frames[-1]["tick"] == 1
+        finally:
+            http.shutdown()
+            worker.join()
+
+
+def test_proxy_mount_stream_and_saved_run(tmp_path: Path) -> None:
+    session = Session(Fixture, Library(tmp_path))
+    url = "https://lab.test"
+    with pytest.raises(ValueError):
+        server(session, 0, origin=url)
+    with pytest.raises(ValueError):
+        server(session, 0, origin=url + "/../app", login="owner")
+    with server(session, 0, origin=url + "/robolab", login="owner") as http:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        headers = {
+            "Host": "lab.test",
+            "Tailscale-User-Login": "owner",
+            "X-Forwarded-For": "192.0.2.1",
+            "Origin": url,
+            "Content-Type": "application/json",
+            "X-Simulation": "1",
+        }
+
+        def request(path: str, op: str = "") -> bytes:
+            c = HTTPConnection("127.0.0.1", http.server_port, timeout=3)
+            try:
+                body = json.dumps(dict(op=op, generation=1)) if op else None
+                c.request("POST" if op else "GET", path, body, headers)
+                response = c.getresponse()
+                assert response.status == 200
+                return response.read()
+            finally:
+                c.close()
+
+        stream = HTTPConnection("127.0.0.1", http.server_port, timeout=3)
+        try:
+            assert b'"/robolab/studio.js"' in request("/")
+            assert b'"/robolab/studio.css"' in request("/")
+            assert b"EventSource" in request("/studio.js")
+            assert b"@media" in request("/studio.css")
+            stream.request("GET", "/api/live", headers=headers)
+            response = stream.getresponse()
+            assert response.getheader("Content-Type") == "text/event-stream"
+            assert json.loads(response.readline()[6:])["frame"]["tick"] == 0
+            assert response.readline() == b"\n"
+            request("/api/control", "step")
+            assert json.loads(response.readline()[6:])["frame"]["tick"] == 1
+            meta = json.loads(request("/api/control", "save"))
+            assert meta["count"] == 2
+            assert json.loads(request("/api/recordings")) == [meta]
+            assert len(json.loads(request("/api/recordings/" + meta["id"]))["frames"]) == 2
+            response.close()
+        finally:
+            stream.close()
+            http.shutdown()
+            worker.join()

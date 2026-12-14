@@ -61,3 +61,30 @@ uv build --wheel
 Import `robotics_viz` from Python 3.12. See [the executable examples](tests/test_baseline.py).
 The [integration project](https://github.com/johnhenning/robotics-lab) coordinates
 the stack. Keep the package usable without sibling checkouts. Research use only.
+
+## Simulation Studio
+
+`robotics_viz.studio.serve` accepts an episode factory and a private recording
+directory. See [robotics-lab](https://github.com/johnhenning/robotics-lab) for
+the MuJoCo integration. Run the loopback server on a trusted single-user host.
+It listens on 127.0.0.1. Only use a trusted proxy that strips incoming identity
+headers and supplies the authenticated Tailscale login. Set both `login` and
+`origin` for that mode. The latter accepts an HTTPS URL including an optional
+external path such as `https://lab.example/robolab`. Strip this prefix at the
+proxy, preserve the Host header, and forward server-sent events without buffering.
+All apps sharing that browser origin must be trusted.
+
+Live controls affect one shared episode. Apply resets the scenario and seed.
+Reset discards unsaved frames. Save run writes an immutable snapshot up to the
+current tick, including the trajectory, scan samples, predictions and per-tick
+compute. It does not pause the clock. Recordings are played, stepped, scrubbed
+and downloaded independently in each browser. Reconnecting clients get the latest
+state. The live trail shows frames observed since connecting. Use a recording
+for a full trajectory. Saved files accumulate until removed by the operator.
+Keep the library outside the web assets and use only trusted simulation logs.
+
+The view is a schematic. The cart, pallet and agent are rendered at simulator
+positions. The dashed path goes from the estimated pose to the current waypoint.
+The outlined square marks the prior pallet position. Forecast dots represent
+tracked objects at future horizons. Tick compute excludes network and drawing
+time. Control requests are limited to the simulated episode.
