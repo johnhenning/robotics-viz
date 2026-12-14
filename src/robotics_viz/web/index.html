@@ -90,6 +90,29 @@
             <option value="2">2×</option>
           </select>
         </div>
+        <section id="cloudPanel" hidden>
+          <div class="row">
+            <h2>Depth reconstruction</h2>
+            <button id="cloudToggle" class="secondary" aria-expanded="false">Show 3D</button>
+          </div>
+          <div id="cloudBody" hidden>
+            <canvas id="cloud" aria-label="Color point cloud, drag to orbit"></canvas>
+            <div class="cloudTools">
+              <label
+                >Orbit<input id="yawCloud" type="range" min="-110" max="110" value="-16"
+              /></label>
+              <label
+                >Zoom<input id="zoomCloud" type="range" min="50" max="250" value="100"
+              /></label>
+              <button id="cloudReset" class="secondary">Reset view</button>
+            </div>
+            <p id="cloudInfo"></p>
+            <p>
+              Camera frame · drag to orbit · every eighth pixel per axis · 5 m limit · approximate
+              pinhole projection
+            </p>
+          </div>
+        </section>
         <p id="previewInfo">Read-only previews · nearest sensor frames at 10 Hz</p>
       </section>
     </main>

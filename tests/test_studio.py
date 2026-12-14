@@ -364,3 +364,35 @@ def test_trained_policies_require_capable_humanoid_target(tmp_path: Path) -> Non
     session.reset("humanoid", 42, "Local", options)
     meta = session.command(dict(op="save", generation=2))
     assert meta["options"]["policy"] == "tqc"
+
+
+def test_cloud_allowlist(tmp_path: Path) -> None:
+    session = Session(Fixture, Library(tmp_path / "runs"))
+    (tmp_path / "seq.json").write_text('{"key":"seq","count":2}')
+    (tmp_path / "seq.mp4").write_bytes(b"test")
+    folder = tmp_path / "seq.cloud"
+    folder.mkdir()
+    payload = b"RDC1" + bytes(20) + bytes(9)
+    (folder / "0.bin").write_bytes(payload)
+    (folder / "1.bin").symlink_to(folder / "0.bin")
+    with server(session, 0, previews=tmp_path) as http:
+        thread = Thread(target=http.serve_forever)
+        thread.start()
+        try:
+            for name, status in [
+                ("seq/0", 200),
+                ("seq/1", 404),
+                ("seq/2", 404),
+                ("seq/../0", 404),
+                ("other/0", 404),
+            ]:
+                connection = HTTPConnection("127.0.0.1", http.server_port, timeout=3)
+                connection.request("GET", "/api/clouds/" + name)
+                response = connection.getresponse()
+                assert response.status == status
+                if status == 200:
+                    assert response.read() == payload
+                connection.close()
+        finally:
+            http.shutdown()
+            thread.join()

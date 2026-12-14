@@ -340,6 +340,11 @@ def server(
             if video.is_file() and not video.is_symlink():
                 meta = json.loads(f.read_bytes())
                 if meta["key"] == f.stem:
+                    cloud = f.with_suffix(".cloud")
+                    if cloud.is_dir() and not cloud.is_symlink() and type(meta.get("count")) is int:
+                        meta["cloud"] = True
+                    else:
+                        meta.pop("cloud", None)
                     media[f.stem] = (meta, video)
 
     class Handler(BaseHTTPRequestHandler):
@@ -466,6 +471,35 @@ def server(
                 self.send(data, kind)
             elif path == "/api/datasets":
                 self.send(encode([meta for meta, _ in media.values()]))
+            elif path.startswith("/api/clouds/"):
+                match = re.fullmatch(r"/api/clouds/([a-z0-9-]+)/([0-9]{1,6})", path)
+                if not match or match[1] not in media:
+                    self.send_error(404)
+                    return
+                meta, video = media[match[1]]
+                index = int(match[2])
+                folder = video.with_suffix(".cloud")
+                item = folder / f"{index}.bin"
+                try:
+                    if (
+                        not meta.get("cloud")
+                        or index >= meta["count"]
+                        or folder.is_symlink()
+                        or not stat.S_ISREG(item.lstat().st_mode)
+                        or item.stat().st_size > 43224
+                    ):
+                        raise FileNotFoundError
+                    payload = item.read_bytes()
+                    if (
+                        len(payload) < 24
+                        or (len(payload) - 24) % 9
+                        or payload[:8] != b"RDC1" + index.to_bytes(4, "little")
+                    ):
+                        raise FileNotFoundError
+                except OSError:
+                    self.send_error(404)
+                    return
+                self.send(payload, "application/octet-stream")
             elif path.startswith("/api/datasets/"):
                 key = path.removeprefix("/api/datasets/")
                 if key not in media:
