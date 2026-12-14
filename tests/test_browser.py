@@ -178,7 +178,9 @@ def test_warehouse_audit(tmp_path: Path, width: int) -> None:
             page.goto(base + "/reasoning")
             page.wait_for_selector("#audit")
             assert page.input_value("#safety") == "supervised"
-            assert page.locator('#reasoning option[value="apple"]').count() == 0
+            assert page.locator("#reasoning option").evaluate_all(
+                "options => options.map(item => item.value)"
+            ) == ["baseline", "agent"]
             page.select_option("#host", "Testbench")
             assert not page.is_visible("#workflow")
             page.click("#load")
@@ -216,7 +218,91 @@ def test_warehouse_audit(tmp_path: Path, width: int) -> None:
             page.goto(base + f"/reasoning#run={apple['id']}&frame=1")
             page.wait_for_selector('#focusTitle:text-is("Apple on-device model decisions")')
             assert page.inner_text("#auditAction") == "Apple on-device model · hold"
+            assert not page.is_visible("#modelAudit")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert not errors
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_recorded_model_usage(tmp_path: Path, width: int) -> None:
+    api = pytest.importorskip("playwright.sync_api")
+    library = Library(tmp_path)
+    session = Session(lambda m, s: Body(), library, {"Mac mini": Cart}, supervision=True)
+    with server(session, 0) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            base = f"http://127.0.0.1:{http.server_port}"
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(
+                viewport={"width": width, "height": 900}, is_mobile=width == 390
+            )
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            # Fail any external request or write before it ever leaves the browser.
+            page.route("**/*", lambda route: route.abort())
+            page.route(
+                base + "/**",
+                lambda route: route.continue_() if route.request.method == "GET" else route.abort(),
+            )
+            page.on(
+                "requestfailed",
+                lambda request: (
+                    errors.append(request.url)
+                    if request.method != "GET" or not request.url.startswith(base + "/")
+                    else None
+                ),
+            )
+            options = {"reasoning": "model", "safety": "supervised"}
+            for provider, display in (
+                ("openai", "OpenAI"),
+                ("chatgpt", "ChatGPT plan"),
+                ("anthropic", "Anthropic"),
+                ("test", "Test"),
+                ("injected", "Injected"),
+            ):
+                cart = Cart("crossing", 41, {**options, "reasoning": "agent"})
+                frames = [cart.step(), cart.step()]
+                name = provider + '-example<img src="https://example.invalid/leak">'
+                for i, frame in enumerate(frames):
+                    frame["reasoning"] = "model"
+                    frame["agent"]["policy"] = provider
+                    frame["agent"]["model"] = dict(
+                        provider=provider,
+                        name=name,
+                        calls=i,
+                        limit=1,
+                        status="used" if i else "idle",
+                        input_tokens=125 * i,
+                        output_tokens=6 * i,
+                    )
+                meta = library.save("crossing", 41, frames, "Offline", options)
+                page.goto(base + f"/reasoning#run={meta['id']}&frame=0")
+                page.wait_for_selector('#modelCalls:text-is("0 / 1")')
+                assert page.inner_text("#modelProvider") == display
+                assert page.inner_text("#modelName") == name
+                assert page.locator("#modelAudit img").count() == 0
+                assert page.inner_text("#modelInput") == "0"
+                assert page.inner_text("#auditAction") == display + " model · hold"
+                page.click("#stepOnce")
+                page.wait_for_selector('#modelCalls:text-is("1 / 1")')
+                assert page.inner_text("#modelStatus") == "used"
+                assert page.inner_text("#modelInput") == "125"
+                assert page.inner_text("#modelOutput") == "6"
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.goto(base + f"/control#run={meta['id']}&frame=1")
+                page.wait_for_selector("#modelAudit")
+                assert page.inner_text("#modelProvider") == display
+                assert page.inner_text("#modelOutput") == "6"
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.click("#live")
+            page.wait_for_selector("#workflow")
+            assert not page.is_visible("#modelAudit")
             assert not errors
             browser.close()
         finally:

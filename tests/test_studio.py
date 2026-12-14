@@ -449,6 +449,8 @@ def test_workflow_validation(tmp_path: Path) -> None:
     for bad in (
         {"safety": "unknown"},
         {"reasoning": "unknown"},
+        {"reasoning": "model"},
+        {"reasoning": "apple"},
         {"safety": "legacy", "reasoning": "agent"},
     ):
         with pytest.raises(ValueError):
