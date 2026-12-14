@@ -6,7 +6,9 @@ from math import isfinite
 from typing import Any
 
 WORKFLOW = {"safety": "supervised", "reasoning": "baseline"}
-METHOD_FIELDS = frozenset({"estimation", "belief", "perception", "prediction", "planning"})
+METHOD_FIELDS = frozenset(
+    {"estimation", "belief", "perception", "prediction", "planning", "backend"}
+)
 type MethodOptions = Mapping[str, Sequence[str]]
 
 

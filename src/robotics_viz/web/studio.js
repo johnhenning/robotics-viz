@@ -289,6 +289,7 @@ for (const [id, [name, description]] of Object.entries(modes)) {
 // The local worker advertises the methods it can confirm on every frame.
 // Existing controller, guidance and workflow inputs remain the source of truth.
 const warehousePages = {
+  simulation: ["backend"],
   slam: ["estimation"],
   perception: ["perception"],
   prediction: ["prediction"],
@@ -298,11 +299,13 @@ const warehousePages = {
   control: ["controller", "safety"],
 };
 const fieldNames = {
+  backend: "Warehouse implementation",
   estimation: "Wall registration", perception: "Segmentation", prediction: "Forecast",
   belief: "Pose update", planning: "Detour strategy", guidance: "Crossing response",
   controller: "Controller", reasoning: "Reasoning", safety: "Safety",
 };
 const methodNames = new Map([
+  ["cpp", "C++"], ["python", "Python"],
   ["median", "Median"], ["trimmed-mean", "Trimmed mean"],
   ["gaussian", "Gaussian"], ["robust", "Robust Gaussian"],
   ["standard", "Standard"], ["calibrated", "Noise calibrated"], ["fixed-gap", "Fixed gap"],
@@ -350,7 +353,8 @@ function warehouseControls() {
     if (choice) active.push(choice.text);
   }
   $("currentMethods").textContent = live.target === "Mac mini" && !bodies.includes(live.mode)
-    ? "Active · " + active.join(" / ")
+    ? "Active · " + (live.options.backend && !keys.includes("backend")
+      ? methodNames.get(live.options.backend) + " / " : "") + active.join(" / ")
     : "Load the local warehouse to activate";
   $("applyMethods").disabled = $("load").disabled;
   const changed = Object.keys(fieldNames).filter((key) => draft[key] !== live.options[key]);
@@ -1524,9 +1528,18 @@ function inspectFrame(f) {
           "Error · cm": decimal(100 * f.error),
           "σX · cm": decimal(100 * Math.sqrt(f.cov?.[0]?.[0])),
           "σY · cm": decimal(100 * Math.sqrt(f.cov?.[1]?.[1])),
+          ...(f.belief_update ? {
+            "Wall fixes": f.belief_update.fixes,
+            "NIS per fix": f.belief_update.nis.map(n => decimal(n)).join(" / ") || "No update",
+            "Planner margin · cm": decimal(100 * f.belief_update.planner_margin),
+            "Localization gate": f.belief_update.localized ? "Open" : "Relocalize",
+            Implementation: methodNames.get(f.warehouse_methods?.backend) ?? "Unspecified",
+          } : {}),
         },
         ["2√trace(P) · cm", (g) => g.sigma * 100],
-        "Spread is twice the root of summed XY variances. Reference error uses simulator truth. Older runs omit axis variances.",
+        f.belief_update
+          ? "The planner adds this spread to clearance. At 20 cm the cart requests relocalization. NEES uses ground truth for evaluation only."
+          : "Spread is twice the root of summed XY variances. Reference error uses simulator truth. Older runs omit axis variances.",
       );
     case "reasoning": {
       const decision = (g) => g.agent?.action ?? g.decision;
