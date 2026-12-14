@@ -19,6 +19,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from .experiments import Experiments
+from .missions import Missions, Runner
 from .warehouse import WORKFLOW, MethodOptions, check_audit, method_catalog
 
 Record = dict[str, Any]
@@ -90,7 +91,7 @@ class Library:
     def save(
         self, mode: str, seed: int, frames: list[Record], source: str, options: Record | None = None
     ) -> Record:
-        if mode not in MODES + BODIES + ROAD_MODES or not 1 <= len(frames) <= 600:
+        if mode not in MODES + BODIES + ROAD_MODES + ("grasp",) or not 1 <= len(frames) <= 600:
             raise ValueError("Invalid episode")
         key = secrets.token_hex(12)
         meta = dict(
@@ -349,6 +350,7 @@ class Session:
         disturbances: bool = False,
         driving: bool = False,
         road_sensors: bool = False,
+        missions: Missions | None = None,
         warehouse_methods: MethodOptions | None = None,
     ) -> None:
         if warehouse_methods and not supervision:
@@ -394,6 +396,14 @@ class Session:
         self.environments: tuple[str, ...] = MODES + BODIES if targets else MODES
         if driving:
             self.environments += ROAD_MODES if road_sensors else DRIVING
+        if missions:
+            if not targets or "Mac mini" not in targets:
+                raise ValueError("Instructions require a local simulation worker")
+            self.environments += ("grasp",)
+        self.missions = missions
+        self._planning = threading.Lock()
+        self.preview: Record | None = None
+        self.runner: Runner | None = None
         self.target = next(iter(self.targets))
         self.options = DEFAULTS.copy()
         self.library = library
@@ -412,6 +422,19 @@ class Session:
     def _options(self, mode: str, host: str, options: Record | None) -> Record:
         if not isinstance(host, str) or host not in self.targets:
             raise ValueError("Invalid execution target or options")
+        if mode == "grasp":
+            if options is None:
+                options = self.options if self.mode == mode else {"policy": "visual"}
+            if (
+                host != "Mac mini"
+                or options not in ({"policy": "visual"}, {"policy": "learned"})
+                or (
+                    options == {"policy": "learned"}
+                    and not (self.missions and self.missions.learned)
+                )
+            ):
+                raise ValueError("Choose a local grasp policy")
+            return options.copy()
         if mode in ROAD_MODES:
             if options is None:
                 options = self.options if self.mode == mode else ROAD_DEFAULTS
@@ -453,7 +476,7 @@ class Session:
             allowed.append("heading")
         opts = options
         if opts is None:
-            opts = DEFAULTS.copy() if self.mode in ROAD_MODES else self.options.copy()
+            opts = DEFAULTS.copy() if self.mode in (*ROAD_MODES, "grasp") else self.options.copy()
             for key in TRIAL_SETTINGS.keys() - fields:
                 opts.pop(key, None)
             if not adjustable:
@@ -555,6 +578,27 @@ class Session:
         frame = episode.step()
         if not isinstance(frame, dict):
             raise RuntimeError("Invalid simulation frame")
+        if mode == "grasp":
+            g = frame.get("grasp")
+            if (
+                not isinstance(g, dict)
+                or frame.get("backend") != "mujoco"
+                or frame.get("tick") != len(history)
+                or frame.get("limit") != 590
+                or frame.get("done") not in (None, "goal", "timeout", "failed")
+                or g.get("status") not in ("idle", "running", "complete", "failed")
+                or not isinstance(g.get("camera"), dict)
+                or not isinstance(g["camera"].get("image"), str)
+                or not isinstance(g.get("joints"), list)
+                or len(g["joints"]) != 5
+                or not all(_point(p, 3) for p in g["joints"])
+                or not isinstance(frame.get("decision"), str)
+                or not all(_finite(frame.get(k)) for k in ("t", "dt", "ms"))
+                or not math.isclose(frame["dt"], 1 / 30)
+                or not math.isclose(frame["t"], len(history) / 30)
+            ):
+                raise RuntimeError("Invalid grasp snapshot")
+            return deepcopy(frame)
         if mode in ROAD_MODES:
             _check_road(frame, mode, options, len(history))
             # A worker may reuse the same actor and waypoint buffers on later ticks.
@@ -586,6 +630,7 @@ class Session:
             self.episode.close()
         self.target, self.options = host, opts.copy()
         self.episode = episode
+        self.runner = self.preview = None
         self.run_id = secrets.token_hex(12)
         self.frames = [dict(first, run_id=self.run_id)]
         self.running = self.error = False
@@ -599,8 +644,16 @@ class Session:
         try:
             start = time.monotonic()
             cpu = time.process_time()
+            if self.runner:
+                self.runner.before(self.frames[-1])
             snapshot = self._next_frame(self.episode, self.mode, self.options, self.frames)
             frame: Record = dict(snapshot, run_id=self.run_id)
+            if self.runner:
+                mission = self.runner.after(frame)
+                frame["mission"] = deepcopy(mission)
+                if mission["status"] != "running":
+                    self.running = False
+                    self.runner = None
             frame["server_cpu_ms"] = (time.process_time() - cpu) * 1000
             frame["server_step_ms"] = (time.monotonic() - start) * 1000
             if hasattr(os, "getloadavg"):
@@ -632,6 +685,11 @@ class Session:
                 disturbances=self.disturbances,
                 driving=self.driving,
                 road_sensors=self.road_sensors,
+                instructions=self._domain(),
+                engines=self.missions.engines if self.missions else (),
+                executing=self.runner is not None,
+                vla=bool(self.missions and self.missions.jobs is not None),
+                learned=bool(self.missions and self.missions.learned),
                 traction=self.traction,
                 warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
@@ -669,7 +727,97 @@ class Session:
                 self.lock.notify_all()
             raise
 
+    def _domain(self) -> str:
+        if self.missions is None or self.target != "Mac mini":
+            return ""
+        if self.mode == "grasp":
+            return "grasp"
+        if self.mode in ROAD_MODES and self.options.get("sensing") == "fusion":
+            return "car"
+        if self.mode in MODES and self.options.get("safety") == "supervised":
+            return "cart"
+        return ""
+
+    def _ready(self, req: Record) -> bool:
+        return bool(
+            self._domain()
+            and not self.running
+            and not self.error
+            and not self.runner
+            and not self.frames[-1].get("done")
+            and req.get("generation") == self.generation
+            and req.get("tick") == self.frames[-1]["tick"]
+        )
+
+    def _preview(self, req: Record) -> Record:
+        # Never wait for language inference under the clock or HTTP state lock.
+        service = self.missions
+        with self.lock:
+            text, engine = req.get("text"), req.get("engine", "local")
+            if not self._ready(req) or service is None:
+                raise ValueError("Pause a supported episode before planning")
+            if (
+                not isinstance(text, str)
+                or not 1 <= len(text.strip()) <= 240
+                or engine not in service.engines
+                or not text.strip().isprintable()
+            ):
+                raise ValueError("Invalid instruction")
+            domain, seq, frame = self._domain(), self.sequence, self.frames[-1]
+        if not self._planning.acquire(blocking=False):
+            return {"error": "Another plan is being prepared. Try again shortly."}
+        try:
+            try:
+                steps = service.plan(text.strip(), domain, engine, frame)
+            except ValueError as error:
+                return {"error": str(error)[:240]}
+            except RuntimeError:
+                return {"error": "The on-device model could not prepare a plan. Try Local rules."}
+            with self.lock:
+                if not self._ready(req) or self.sequence != seq:
+                    raise ValueError("The simulation changed while planning")
+                # The client can return a single-use ID, never raw tools or control values.
+                self.preview = dict(
+                    id=secrets.token_hex(12),
+                    generation=self.generation,
+                    tick=frame["tick"],
+                    engine=engine,
+                    domain=domain,
+                    steps=steps,
+                )
+                return deepcopy(self.preview)
+        finally:
+            self._planning.release()
+
+    def _execute(self, req: Record) -> None:
+        plan = self.preview
+        if (
+            not self._ready(req)
+            or not plan
+            or self.missions is None
+            or req.get("id") != plan["id"]
+            or plan["generation"] != self.generation
+            or plan["tick"] != self.frames[-1]["tick"]
+        ):
+            raise ValueError("Preview this instruction again")
+        self.runner = self.missions.start(self.episode, self.frames[-1], plan)
+        self.running = True
+
+    def _cancel(self) -> None:
+        if self.runner is None:
+            raise ValueError("No instruction is active")
+        self.running = False
+        self.runner.cancel()
+        self.runner = None
+        frame = self.frames[-1]
+        if (mission := frame.get("mission")) and mission["status"] == "running":
+            self.frames[-1] = dict(
+                frame, mission=dict(mission, status="cancelled", reason="Cancelled by operator")
+            )
+
     def command(self, req: Record) -> Record:
+        if req.get("op") == "plan":
+            return self._preview(req)
         with self.lock:
             op = req.get("op")
             if req.get("generation") != self.generation:
@@ -677,7 +825,11 @@ class Session:
             if op == "save":
                 snapshot = self.mode, self.seed, list(self.frames), self.target, self.options
             else:
-                if op == "reset":
+                if op == "execute":
+                    self._execute(req)
+                elif op == "cancel":
+                    self._cancel()
+                elif op == "reset":
                     self.reset(
                         req.get("mode", ""),
                         req.get("seed", -1),
@@ -691,6 +843,8 @@ class Session:
                 elif op == "pause":
                     self.running = False
                 elif op in ("intervene", "step") and not self.running:
+                    if op == "intervene" and (self.runner or self.mode == "grasp"):
+                        raise ValueError("Cancel the plan before intervening")
                     self._manual_step(req)
                 elif (
                     op == "speed"
@@ -700,6 +854,7 @@ class Session:
                     self.speed = float(req["speed"])
                 else:
                     raise ValueError("Invalid command for current state")
+                self.preview = None
                 self.sequence += 1
                 self.lock.notify_all()
                 return self.state()
@@ -793,7 +948,7 @@ def server(
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )
 
         def send(self, data: bytes, kind: str = "application/json") -> None:
@@ -882,8 +1037,26 @@ def server(
                 if path == "/studio.js":
                     strict = b'"use strict";'
                     renderer = (static / "driving.js").read_bytes()
+                    hand = (static / "grasp.js").read_bytes()
+                    controls = (
+                        (static / "vla.js").read_bytes()
+                        + b"\n"
+                        + (static / "missions.js").read_bytes()
+                    )
                     data = b"\n".join(
-                        (strict, renderer.removeprefix(strict), data.removeprefix(strict))
+                        (
+                            strict,
+                            renderer.removeprefix(strict),
+                            hand,
+                            controls,
+                            data.removeprefix(strict),
+                        )
+                    )
+                if path == "/studio.css":
+                    data += b"\n" + (static / "vla.css").read_bytes()
+                if path == "/":
+                    data = data.replace(
+                        b'<div id="vlaPanel" hidden></div>', (static / "vla.html").read_bytes()
                     )
                 # Serve strips the path prefix, even for requests without a trailing slash.
                 if path == "/" and mount and self.headers.get("Tailscale-User-Login"):
@@ -943,7 +1116,9 @@ def server(
                 self.send_error(404)
 
         def do_POST(self) -> None:
-            if self.path not in ("/api/control", "/api/methods") or not self.allowed(True):
+            if self.path not in ("/api/control", "/api/methods", "/api/vla") or not self.allowed(
+                True
+            ):
                 self.send_error(403)
                 return
             try:
@@ -953,9 +1128,15 @@ def server(
                 req = json.loads(self.rfile.read(size))
                 if not isinstance(req, dict):
                     raise ValueError("Expected object")
-                result = (
-                    trials.compare(req) if self.path == "/api/methods" else session.command(req)
-                )
+                if self.path == "/api/vla":
+                    if session.missions is None or session.missions.jobs is None:
+                        self.send_error(404)
+                        return
+                    result = session.missions.jobs.command(req)
+                elif self.path == "/api/methods":
+                    result = trials.compare(req)
+                else:
+                    result = session.command(req)
                 self.send(encode(result))
             except RuntimeError, OSError:
                 self.send_error(503, "Simulation worker unavailable")
@@ -987,6 +1168,7 @@ def serve(
     disturbances: bool = False,
     driving: bool = False,
     road_sensors: bool = False,
+    missions: Missions | None = None,
     warehouse_methods: MethodOptions | None = None,
 ) -> None:
     session = Session(
@@ -1002,6 +1184,7 @@ def serve(
         disturbances=disturbances,
         driving=driving,
         road_sensors=road_sensors,
+        missions=missions,
         warehouse_methods=warehouse_methods,
     )
     with server(

@@ -1728,3 +1728,29 @@ body.expanded {
     display: none;
   }
 }
+
+.mission {display:flex; gap:18px; align-items:center; padding:15px 18px; margin:0 0 16px}
+.missionBody {flex:1; min-width:0}
+.missionLine,#planner,#requests,#planSteps {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.missionLine label {font-weight:700;color:var(--ink);font-size:15px}
+#missionHint,#graspStatus {font-size:13px;color:var(--muted)}
+#planner {margin-top:9px}
+#instruction {flex:1 1 220px;min-width:0;padding:9px 12px;border:1px solid #b7c5d9;border-radius:9px;font-size:16px}
+#requests button {font-weight:500;white-space:normal;min-height:32px;margin-top:6px;font-size:13px;color:#284fae;background:#eef4ff;border-radius:20px}
+#requests button:hover {background:#dbe7ff}
+#planResult:not(:empty){margin-top:8px;font-size:14px;overflow-wrap:anywhere}
+#planSteps{list-style:none;margin:0;padding:0}
+#planSteps li{margin-top:7px;font-size:13px;border-radius:7px;padding:5px 10px;background:#edf1f7}
+#planSteps [aria-current]{background:#dce9ff;color:#173f9d;font-weight:650}
+#planSteps .succeeded{color:#145840;background:#ddf5eb}
+#graspCamera {display:grid;gap:4px;justify-items:center;max-width:180px;text-align:center}
+#graspImage {border-radius:6px;image-rendering:pixelated}
+@media(max-width:700px) {
+ .mission{display:block;padding:12px}
+ #instruction{flex-basis:100%;width:100%}
+ #planner select,#planner button{flex:1;min-width:0;width:auto;padding:6px;font-size:14px}
+ #requests{gap:3px}
+ #requests button{font-size:12px;min-height:34px;padding:3px 7px}
+ #graspCamera{display:flex;max-width:none;gap:10px;margin-top:8px;text-align:left}
+ #graspImage{width:90px;height:60px}
+}

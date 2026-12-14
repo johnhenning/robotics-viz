@@ -228,6 +228,7 @@
           </div>
         </div>
       </section>
+      <div id="vlaPanel" hidden></div>
       <div class="launcher" id="launcher">
         <label>Run on<select id="host" disabled></select></label>
         <label
@@ -237,6 +238,28 @@
         >
         <button id="load" class="secondary" disabled>Load</button>
       </div>
+      <section class="card mission" id="mission" hidden aria-label="Simulation instructions">
+        <div class="missionBody">
+          <div class="missionLine">
+            <label for="instruction" id="instructionLabel">Give an instruction</label>
+            <span id="missionHint"></span>
+            <button id="cancelPlan" class="secondary" hidden>Cancel plan</button>
+          </div>
+          <form id="planner">
+            <input id="instruction" type="text" required maxlength="240" autocomplete="off" />
+            <select id="engine" aria-label="Instruction interpreter"></select>
+            <button class="primary" id="previewPlan">Preview plan</button>
+            <button type="button" class="primary" id="runPlan" hidden>Run plan</button>
+          </form>
+          <div id="requests"></div>
+          <div id="planResult" role="status"></div>
+          <ol id="planSteps" aria-label="Plan steps"></ol>
+        </div>
+        <div id="graspCamera" hidden>
+          <img id="graspImage" width="120" height="80" alt="Simulated overhead RGB camera" />
+          <span id="graspStatus"></span>
+        </div>
+      </section>
       <div class="layout">
         <section class="player" aria-label="Simulation player" id="player">
           <div class="view" id="view">
@@ -347,6 +370,12 @@
                 <option value="oracle">Oracle · truth</option>
               </select></label>
               <p id="sensingNote" hidden></p>
+            </div>
+            <div id="graspOptions" class="parameters" hidden>
+              <label>Arm policy<select id="graspPolicy">
+                <option value="visual">Color detector + IK</option>
+                <option value="learned">Table VLA · experimental</option>
+              </select></label>
             </div>
             <div id="navOptions" class="parameters">
               <label

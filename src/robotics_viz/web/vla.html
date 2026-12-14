@@ -1,0 +1,67 @@
+<details id="vlaPanel" class="card" hidden>
+  <summary id="vla">
+    <span class="vlaMark">
+      <svg aria-hidden="true" viewBox="0 0 28 28">
+        <path d="M3 25h12M7 25v-4l7-8M5 20l5-8-3-3a3 3 0 0 1 3-5l11 4v5M13 8l5 2v3M17 19l-1-4 4-2 4 2-1 4"/>
+        <circle cx="12" cy="12" r="2"/><rect x="18" y="20" width="4" height="4" rx="1"/>
+      </svg>
+    </span>
+    <span class="vlaHeading">
+      <strong>SmolVLA · Franka Panda</strong>
+      <small>LeRobot · LIBERO Spatial · Simulation only</small>
+    </span>
+    <span id="vlaBadge" hidden></span>
+    <span class="vlaToggle">
+      <span id="vlaOpen">Open lab</span><span id="vlaClose">Close lab</span>
+      <svg aria-hidden="true"><path d="m6 10 6 6 6-6"/></svg>
+    </span>
+  </summary>
+  <div class="vlaBody">
+    <form id="vlaForm">
+      <div class="vlaSetup">
+        <label>Scene<select id="vlaTask"></select></label>
+        <label>Seed<input id="vlaSeed" type="number" value="41" min="0" max="999999" step="1" required /></label>
+      </div>
+      <div class="vlaLine">
+        <label for="vlaText">Policy instruction</label>
+        <button type="button" id="vlaExample">Use example</button>
+      </div>
+      <textarea id="vlaText" rows="3" required maxlength="180" aria-describedby="vlaHelp" spellcheck="false"></textarea>
+      <p id="vlaHelp">SmolVLA receives your text directly. LIBERO scores the selected scene’s fixed goal, even with a custom instruction.<span id="vlaGoal"></span></p>
+      <div class="vlaButtons">
+        <button class="primary" id="vlaStart" disabled>Start run</button>
+        <button type="button" class="secondary" id="vlaPause" disabled>Pause</button>
+        <button type="button" class="secondary" id="vlaCancel" disabled>Cancel</button>
+      </div>
+      <button type="button" id="vlaExport" class="secondary" hidden>Download run · JSON</button>
+      <p class="vlaFoot">This lab runs independently of the Studio player. Starting a run replaces the latest trace.</p>
+    </form>
+    <section class="vlaPlayer" aria-label="Latest SmolVLA run">
+      <div class="vlaLine">
+        <strong id="vlaStatus" role="status">Checking the latest run…</strong>
+        <span id="vlaProgress"></span>
+      </div>
+      <progress id="vlaProgressBar" aria-label="Simulation steps" max="1" value="0"></progress>
+      <p id="vlaReason"></p>
+      <p id="vlaError" role="alert" hidden></p>
+      <div class="vlaData" hidden>
+        <div class="vlaCameras">
+          <figure><img id="vlaOverhead" alt="Simulated overhead camera" /><figcaption>Overhead</figcaption></figure>
+          <figure><img id="vlaWrist" alt="Simulated wrist camera" /><figcaption>Wrist</figcaption></figure>
+        </div>
+        <div class="vlaTrace">
+          <div class="vlaLine"><strong>Action trace</strong><span>−1 to +1</span></div>
+          <div id="vlaChannels"></div>
+          <small>Commands · +1 closes the gripper</small>
+        </div>
+      </div>
+      <div class="vlaScrub" hidden>
+        <output id="vlaTime" for="vlaSeek"></output>
+        <input type="range" id="vlaSeek" aria-label="Inspect SmolVLA frame" min="0" max="0" value="0" />
+        <button id="vlaLatest" type="button">Latest</button>
+      </div>
+      <p id="vlaPose" hidden></p>
+      <p id="vlaPrompt" hidden></p>
+    </section>
+  </div>
+</details>
