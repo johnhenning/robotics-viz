@@ -91,21 +91,25 @@ time. Control requests are limited to the simulated episode.
 
 ### Self-driving scenes
 
-Pass `driving=True` with an installed local **Mac mini** worker to enable
-`city`, `highway`, `merge`, `crosswalk` and `braking`. Other targets and old
-two-argument factories remain unchanged. Choose a driver (`normal` or
-`cautious`) and traffic (`standard` or `busy`), then load the seeded run.
-Use Top or 3D and toggle Route, Forecasts and Labels. The blue ego vehicle
-follows the green path. Dotted projections use constant velocity over 1.5 s.
+Pass `driving=True, road_sensors=True` with a sensor-capable local **Mac mini**
+worker to enable `city`, `highway`, `merge`, `crosswalk`, `braking` and `random`.
+Choose the driver (`normal` or `cautious`), traffic (`standard` or `busy`) and
+a seed. Random roads generates a repeatable layout and traffic for each seed.
+With only `driving=True`, Studio retains the five ideal-state scenes for older workers.
 
-The worker sends one `road` snapshot per 30 Hz tick, from tick 0 through
-goal, collision or tick 590. Each snapshot confirms the configured mode,
-profile, traffic and C++ backend. Actor centres and path points use metres
-in a local XY frame, yaw and steering use radians, and speed uses m/s.
-The browser converts speed to km/h in Telemetry. Control shows commands
-for the next interval. Perception uses ideal simulated tracks. SLAM, belief
-updates and manual cart interventions are unavailable for these scenes.
-Recordings preserve each snapshot for replay without a live driving worker.
+The default `sensing` option is `fusion`. Perception shows the measured RGB
+panorama and laser returns. Pick a track to inspect its uncertainty and
+predicted positions 0.5, 1 and 2 seconds ahead. Toggle the truth layer for
+comparison. The reference actors, light and clearance come from the simulator.
+Use `camera-off` or `lidar-off` to test stopping with a missing stream.
+The `oracle` baseline uses reference state and has no sensor estimates.
+
+Each `road` snapshot confirms the configured mode, options, layout and C++
+backend at 30 Hz, from tick 0 through goal, collision or tick 590. Pose,
+tracks and paths use local map XY in metres. Scan coordinates use the car
+frame (forward, left). Angles use radians and speed uses m/s, displayed
+in km/h. The recorded 128×24 RGB preview and up to 120 laser points are
+reduced for display. Replays retain each snapshot within the 20 MB file limit.
 
 ### Execution targets and sensor previews
 

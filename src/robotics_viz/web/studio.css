@@ -1573,3 +1573,158 @@ body.expanded {
 .roadScene footer {
   order: 3;
 }
+
+/* The previews stay next to playback in both the full and embedded player. */
+#roadSensorStatus {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px minmax(182px, .62fr);
+  align-items: center;
+  gap: 18px;
+  background: #122039;
+  color: #edfbff;
+  padding: 12px 18px;
+  font-size: 13px;
+  border-top: 1px solid #8db2db38;
+}
+#roadSensorStatus canvas {
+  display: block;
+  position: static;
+  height: auto;
+  z-index: auto;
+}
+#roadSensorStatus span {
+  font-size: 11px;
+  color: #adc2df;
+}
+.panorama .row strong {
+  padding: 0;
+  background: none;
+  color: inherit;
+}
+.panorama {
+  width: 100%;
+  max-width: 465px;
+  justify-self: center;
+}
+.cameraFrame {
+  position: relative;
+  margin: 6px 0 3px;
+  aspect-ratio: 16 / 3;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0c1629;
+}
+#roadCamera {
+  image-rendering: pixelated;
+}
+#cameraOff {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.bearings {
+  display: grid;
+  grid-template-columns: 1fr 2fr 2fr 2fr 1fr;
+  text-align: center;
+}
+.bearings span:first-child {
+  text-align: left;
+}
+.bearings span:last-child {
+  text-align: right;
+}
+#roadSensorStatus .bearings span:nth-child(3),
+#roadSensorStatus #scopeMode {
+  color: #6de5fc;
+  font-weight: 600;
+}
+.scope {
+  text-align: center;
+}
+#roadScope {
+  margin: auto;
+  max-width: 100px;
+}
+.sensorReadings {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 12px;
+  border-left: 1px solid #394e6c;
+  padding-left: 16px;
+}
+.sensorReadings strong {
+  display: block;
+  font-size: 15px;
+}
+@media (min-width: 1031px) {
+  #player:not(.full):has(#roadSensorStatus:not([hidden])) {
+    align-self: start;
+  }
+  #player:not(.full):has(#roadSensorStatus:not([hidden])) .view {
+    aspect-ratio: 2.3;
+  }
+}
+#roadLegend span:nth-child(5) b {
+  background: #5deaff;
+}
+#roadLegend span:nth-child(6) b {
+  background: transparent;
+  border: 2px solid #ffba60;
+  border-radius: 2px;
+}
+#roadLayersNote, #sensingNote {
+  font-size: 12px;
+  color: #52637c;
+  margin: 8px 0 0;
+}
+#roadOptions label {
+  gap: 4px;
+}
+#trackPicker {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: #52637c;
+}
+#roadTrack {
+  max-width: 60%;
+  color: var(--ink);
+}
+@media (max-width: 960px) {
+  #roadSensorStatus {
+    grid-template-columns: minmax(0, 1fr) 82px;
+    gap: 6px 14px;
+    padding: 10px 12px;
+  }
+  .sensorReadings {
+    grid-template-columns: 1.3fr .8fr 1fr .8fr;
+    grid-column: 1 / -1;
+    border: 0;
+    border-top: 1px solid #394e6c;
+    padding: 5px 0 0;
+    gap: 5px;
+  }
+  .sensorReadings strong {
+    font-size: 13px;
+  }
+  #roadScope {
+    max-width: 71px;
+  }
+}
+@media (max-width: 475px) {
+  #roadLegend {
+    gap: 7px;
+    font-size: 10px;
+  }
+  #roadSensorStatus span {
+    font-size: 10px;
+  }
+}
+@media (max-height: 560px) {
+  #player.full #roadSensorStatus {
+    display: none;
+  }
+}

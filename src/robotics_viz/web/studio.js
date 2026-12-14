@@ -7,6 +7,13 @@ const drives = {
   merge: ["On-ramp merge", "Match highway traffic and enter the right lane from the ramp."],
   crosswalk: ["Pedestrian crossing", "Yield to people crossing a two-way street without a signal."],
   braking: ["Sudden braking", "Follow the lead vehicle as it brakes sharply and accelerates again."],
+  random: ["Random roads", "Change the seed to generate a new road layout and traffic pattern."],
+};
+const sensorModes = {
+  fusion: ["Fusion", "Drive from simulated camera, LiDAR and odometry. Compare with truth using Map layers."],
+  "camera-off": ["Camera off", "Disable RGB input for the whole run. The driver requests a stop. Inspect the remaining LiDAR returns."],
+  "lidar-off": ["LiDAR off", "Disable range and landmark returns for the whole run. The driver requests a stop. Inspect drift in SLAM."],
+  oracle: ["Oracle", "Baseline driver with direct access to simulated ground truth. No sensor estimates."],
 };
 const driving = (mode) => Object.hasOwn(drives, mode);
 const modes = {
@@ -74,7 +81,10 @@ let warehouseDraft = {};
 for (const button of $("jog").querySelectorAll("button"))
   button.onclick = () => control("intervene", { command: button.dataset.act });
 function options() {
-  if (driving(draftMode())) return {profile: $("profile").value, traffic: $("density").value};
+  if (driving(draftMode())) return {
+    profile: $("profile").value, traffic: $("density").value,
+    ...(live?.road_sensors === true ? { sensing: $("sensing").value } : {}),
+  };
   return {
     ...(workflow()
       ? { ...warehouseDraft, reasoning: $("reasoning").value, safety: $("safety").value }
@@ -165,10 +175,12 @@ function configure(state) {
   $("host").disabled = state.targets.length === 1;
   $("environment").replaceChildren(new Option("Warehouse", "warehouse"));
   for (const id of [...bodies, ...Object.keys(drives)])
-    if (state.environments.includes(id)) $("environment").add(new Option(modes[id][0], id));
+    if (state.environments.includes(id) && (id !== "random" || state.road_sensors === true))
+      $("environment").add(new Option(modes[id][0], id));
   $("environment").value = warehouse(state.mode) ? "warehouse" : state.mode;
   $("profile").value = state.options.profile ?? "normal";
   $("density").value = state.options.traffic ?? "standard";
+  $("sensing").value = state.options.sensing ?? "fusion";
   const initial = { ...defaults, goal: 0, cap: 1.05, effort: 0.3, policy: "passive" };
   for (const id of choices) $(id).value = String(state.options[id] ?? initial[id]);
   $("reasoning").value = state.options.reasoning ?? "baseline";
@@ -185,7 +197,7 @@ function draftMode() {
   if ($("environment").value !== "warehouse") return $("environment").value;
   return warehouse(selected) ? selected : "crossing";
 }
-for (const id of ["host", "profile", "density", "reasoning", "safety", "bodyBackend", ...choices, ...Object.keys(trialDefaults)])
+for (const id of ["host", "profile", "density", "sensing", "reasoning", "safety", "bodyBackend", ...choices, ...Object.keys(trialDefaults)])
   $(id).onchange = settings;
 $("environment").onchange = () => {
   if (driving(draftMode())) $("host").value = "Mac mini";
@@ -194,22 +206,97 @@ $("environment").onchange = () => {
 };
 $("load").onclick = () => reset(draftMode(), $("seed").valueAsNumber, false, true);
 const cartDescription = $("scene").getAttribute("aria-label");
+// Rebuild both previews from this tick. In particular, an outage must not
+// leave a valid-looking preview from the previous run or playback cursor.
+function drawRoadSensors({sensor, sensing}) {
+  const camera = $("roadCamera");
+  const rgb = atob(sensor.image);
+  const width = rgb.length === 128 * 24 * 3 ? 128 : rgb.length === 96 * 18 * 3 ? 96 : 0;
+  camera.hidden = !width;
+  $("cameraOff").hidden = !!width;
+  if (camera.width !== width) {
+    camera.width = width;
+    camera.height = width * 3 / 16;
+  }
+  $("cameraMode").textContent = width ? "RGB · " + width + " × " + camera.height : "Off";
+  if (width) {
+    const ctx = camera.getContext("2d");
+    const image = ctx.createImageData(width, camera.height);
+    for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+      image.data[j] = rgb.charCodeAt(i);
+      image.data[j + 1] = rgb.charCodeAt(i + 1);
+      image.data[j + 2] = rgb.charCodeAt(i + 2);
+      image.data[j + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+  }
+  const offline = sensing === "lidar-off";
+  const c = $("roadScope").getContext("2d");
+  c.clearRect(0, 0, 200, 200);
+  c.strokeStyle = "#3a536f";
+  c.lineWidth = 1.5;
+  c.beginPath();
+  for (const radius of [30, 60, 90]) {
+    c.moveTo(100 + radius, 100);
+    c.arc(100, 100, radius, 0, Math.PI * 2);
+  }
+  c.moveTo(100, 6); c.lineTo(100, 194);
+  c.moveTo(6, 100); c.lineTo(194, 100);
+  c.stroke();
+  if (offline) {
+    c.strokeStyle = "#ffaf64";
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(36, 36); c.lineTo(164, 164);
+    c.stroke();
+  } else {
+    c.fillStyle = "#99baff";
+    c.beginPath();
+    c.moveTo(100, 89); c.lineTo(108, 108); c.lineTo(100, 105); c.lineTo(92, 108);
+    c.fill();
+    c.fillStyle = "#5deaff";
+    for (const [x, y] of sensor.scan)
+      c.fillRect(98 - 90 * y / 65, 98 - 90 * x / 65, 4, 4);
+  }
+  $("scopeMode").textContent = offline ? "LiDAR off" : "LiDAR · " + sensor.lidar_hits;
+  $("roadInput").textContent = sensorModes[sensing][0];
+  $("trackCount").textContent = sensor.tracks.length;
+  $("roadSigma").textContent = decimal(sensor.sigma) + " m";
+  $("roadRisk").textContent = decimal(measuredRisk(sensor), 3);
+}
 function setupTelemetry(body, road) {
+  const sensor = road?.sensor;
   document.querySelector(".display").hidden = body;
   $("cartLegend").hidden = body || !!road;
   $("roadLegend").hidden = !road;
+  $("roadSensorStatus").hidden = !sensor;
+  $("roadLayersNote").hidden = !road;
+  for (const id of ["roadTracks", "roadReference", "roadScan"])
+    $(id).parentElement.hidden = !sensor;
   $("studio").classList.toggle("roadScene", !!road && (!page || page === "simulation"));
   if (road) {
     const keys = $("roadLegend").children;
+    keys[0].lastChild.textContent = sensor ? "Estimate" : road.sensing === "oracle" ? "Oracle · truth" : "Truth";
     keys[1].hidden = !$("route").checked;
     keys[2].hidden = !$("forecast").checked;
-    keys[3].hidden = !road.actors.some((a) => a.kind === "person");
+    keys[3].hidden = !!sensor || !road.actors.some((a) => a.kind === "person");
+    keys[4].hidden = !sensor || !$("roadScan").checked || !sensor.scan.length;
+    keys[5].hidden = !sensor || !$("roadReference").checked;
+    $("roadScan").disabled = road.sensing === "lidar-off";
+    $("roadLayersNote").textContent = sensor
+      ? "Track shapes use class sizes and motion direction. Outlines add 1σ. Dashed amber shows truth for evaluation only."
+      : "Simulated ground truth. The driver sees exact actors and signals.";
+    if (sensor) drawRoadSensors(road);
   }
   $("rays").parentElement.hidden = $("prior").parentElement.hidden = !!road;
   $("roadLabels").parentElement.hidden = !road;
-  $("scene").setAttribute("aria-label", road ? modes[road.mode][0] + " · simulated ego car and traffic"
+  $("scene").setAttribute("aria-label", sensor ? modes[road.mode][0] + " · estimated pose and tracks" +
+    ($("roadReference").checked ? " with ground truth outlines" : "")
+    : road ? modes[road.mode][0] + " · simulated ego car and traffic"
     : body ? "Simulated articulated body" : cartDescription);
-  const names = road
+  const names = sensor
+    ? [["Est. speed", "km/h"], ["True clearance", "m"], ["Acceleration", "m/s²"]]
+    : road
     ? [["Ego speed", "km/h"], ["Clearance", "m"], ["Acceleration", "m/s²"]]
     : body
     ? [
@@ -527,6 +614,8 @@ function settings() {
   const road = driving(draftMode());
   $("host").disabled = road || !live || live.targets.length === 1;
   $("roadOptions").hidden = !road;
+  $("sensing").parentElement.hidden = $("sensingNote").hidden = !road || live?.road_sensors !== true;
+  if (!$("sensingNote").hidden) $("sensingNote").textContent = sensorModes[$("sensing").value][1];
   if (road) $("roadNote").textContent = modes[draftMode()][1] +
     " Cautious uses a lower cruising speed and a larger following gap.";
   $("navOptions").hidden = $("modes").hidden = isBody || road;
@@ -617,7 +706,7 @@ function paint() {
   $("decision").textContent = frame.actor_sha256
     ? frame.decision.toUpperCase()
     : frame.decision.charAt(0).toUpperCase() + frame.decision.slice(1);
-  $("velocity").textContent = road ? (3.6 * road.ego.speed).toFixed(1) : body
+  $("velocity").textContent = road ? (3.6 * (road.sensor ? road.sensor.speed : road.ego.speed)).toFixed(1) : body
     ? frame.body[2].toFixed(2)
     : Math.hypot(...frame.action).toFixed(2);
   $("clearance").textContent = body ? String(frame.contacts) : frame.clearance.toFixed(2);
@@ -629,6 +718,8 @@ function paint() {
     (record?.seed ?? live.seed);
   if (road) return drawRoad($("scene"), frame, $("flat").getAttribute("aria-pressed") === "true", {
     path: $("route").checked, forecasts: $("forecast").checked, labels: $("roadLabels").checked,
+    tracks: $("roadTracks").checked, scan: $("roadScan").checked, reference: $("roadReference").checked,
+    focus: $("trackPicker").hidden ? "" : $("roadTrack").value,
   });
   if (body) return drawBody(frame, mode);
   draw(frame, record ? replay.frames.slice(0, index + 1).map((f) => f.cart) : trail);
@@ -805,6 +896,7 @@ function list() {
       b,
       modes[r.mode][0] +
         (driving(r.mode) && r.options?.profile ? " · " + r.options.profile + " · " + r.options.traffic : "") +
+        (r.options?.sensing ? " · " + sensorModes[r.options.sensing][0] : "") +
         (policyNames[r.options?.policy] ? " · " + r.options.policy.toUpperCase() : "") +
         (r.options?.safety ? " · " + r.options.reasoning + " · " + r.options.safety : ""),
       r.source + " · Seed " + r.seed + " · " + r.duration.toFixed(2) + " s",
@@ -863,7 +955,8 @@ for (const id of ["iso", "flat"])
     pressed($("flat"), id === "flat");
     paint();
   };
-for (const id of ["rays", "forecast", "prior", "route", "roadLabels"]) $(id).onchange = paint;
+for (const id of ["rays", "forecast", "prior", "route", "roadLabels", "roadTracks", "roadScan", "roadReference"])
+  $(id).onchange = paint;
 $("expandView").onclick = () => {
   const full = $("player").classList.toggle("full");
   document.body.classList.toggle("expanded", full);
@@ -1226,6 +1319,14 @@ function summary(frames) {
     ...(end.road
       ? {
           Driver: end.road.profile,
+          ...(end.road.layout ? {
+            Road: end.road.layout.junction, Sensing: sensorModes[end.road.sensing][0],
+          } : {}),
+          ...(end.road.sensor ? {
+            "Mean pose error (m)": decimal(average(frames.map(poseError)), 3),
+            "Peak risk": decimal(Math.max(...frames.map((f) => measuredRisk(f.road.sensor)).filter(Number.isFinite)), 3),
+            "Override ticks": frames.filter((f) => f.road.sensor.override !== "none").length,
+          } : {}),
           Traffic: end.road.traffic,
           "Mean speed (km/h)": decimal(3.6 * average(frames.map((f) => f.road.ego.speed))),
           "Min gap (m)": decimal(Math.min(...frames.map((f) => f.clearance))),
@@ -1459,8 +1560,113 @@ function lateralDisplacement(frame) {
   const y = frame.lateral_m;
   return Number.isFinite(y) ? { "Lateral · m": (y > 0 ? "+" : "") + decimal(y) } : {};
 }
+// A fail-closed stop happens before the forecast comparison. Zero would
+// incorrectly suggest a clear road when the stack skipped risk scoring.
+function measuredRisk(sensor) {
+  return ["sensor outage", "localization"].includes(sensor.override) ? null : sensor.risk;
+}
+function poseError({road}) {
+  const [x, y] = road.sensor.pose;
+  return Math.hypot(x - road.ego.x, y - road.ego.y);
+}
+$("roadTrack").onchange = paint;
+function selectedTrack({tracks, pose}) {
+  const select = $("roadTrack");
+  const keep = tracks.find((t) => t.id === select.value);
+  if (select.length !== tracks.length + 1 ||
+      tracks.some((t, i) => select.options[i + 1].value !== t.id ||
+        select.options[i + 1].text !== t.id + " · " + t.kind)) {
+    select.replaceChildren(new Option("Nearest", ""),
+      ...tracks.map((t) => new Option(t.id + " · " + t.kind, t.id)));
+    if (keep) select.value = keep.id;
+  }
+  select.disabled = !tracks.length;
+  const range = (t) => Math.hypot(t.x - pose[0], t.y - pose[1]);
+  return keep ?? [...tracks].sort((a, b) => range(a) - range(b))[0];
+}
+function inspectSensor(f, frames, meta, show) {
+  const r = f.road, s = r.sensor, map = r.layout;
+  const [x, y, yaw] = s.pose;
+  const state = {
+    "Est. XY · m": vector([x, y]), "Est. yaw · °": decimal(yaw * 180 / Math.PI),
+    "Pose σ · m": decimal(s.sigma, 3), Fixes: s.fixes,
+  };
+  const driver = {Driver: r.profile, Decision: f.decision, Override: s.override, Risk: decimal(measuredRisk(s), 3)};
+  const speed = ["Estimated speed · km/h", (g) => 3.6 * g.road.sensor.speed];
+  const risk = ["Risk score", (g) => measuredRisk(g.road.sensor)];
+  const progress = decimal(Math.max(0, r.goal_x - x));
+  const input = sensorModes[r.sensing][0];
+  const source = input + " · " + drives[map.scenario][0] + " · " + map.junction;
+  switch (page) {
+    case "":
+      return show(modes[r.mode][0], {
+        ...driver, Seed: meta.seed, Sensing: input, Tracks: s.tracks.length, "To finish · m": progress,
+      }, speed, source + ". Simulated estimates drive this vehicle. Clearance is measured against truth.");
+    case "simulation":
+      return show(modes[r.mode][0], {
+        Layout: map.junction, Lanes: map.lanes, "Lane width · m": decimal(map.lane),
+        Traffic: r.traffic, Sensing: input, Tracks: s.tracks.length,
+        "Est. signal": s.signal, "To finish · m": progress,
+      }, speed, source + " · " + r.profile + " driver. " + drives[map.scenario][1] +
+        ($("roadReference").checked ? " Truth signal: " + r.signal + "." : ""));
+    case "slam":
+      return show("Map localization", {
+        ...state, "Start XY · m": vector([map.start_x, map.start_y]),
+        "Wheel · m/s": decimal(s.speed), "Error vs truth · m": decimal(poseError(f), 3),
+        "Stamp · ns": f.stamp_ns,
+      }, ["XY error vs truth · m", poseError],
+      "Pose in the known road map. The error compares the current estimate with the simulated ego position.");
+    case "belief":
+      return show("Pose uncertainty", {
+        ...state, NIS: s.fixes ? decimal(s.nis, 3) : "—", Tracks: s.tracks.length,
+        "Max track σ · m": s.tracks.length ? decimal(Math.max(...s.tracks.map((a) => a.sigma)), 3) : "—",
+        Risk: driver.Risk,
+      }, ["Pose σ · m", (g) => g.road.sensor.sigma],
+      "σ is the position standard deviation along one axis. NIS is the normalized innovation squared. Risk is an uncalibrated score.");
+    case "perception":
+    case "prediction": {
+      const a = selectedTrack(s);
+      const observation = {
+        Track: a ? a.id + " · " + a.kind : "None",
+        "XY · m": a ? vector([a.x, a.y]) : "—",
+        "Age · s": decimal(a?.age), "Track σ · m": decimal(a?.sigma, 3),
+      };
+      if (page === "perception") return show("Sensor tracks", {
+        Detections: s.detections, "LiDAR hits": s.lidar_hits, "Est. signal": s.signal,
+        Tracks: s.tracks.length, ...observation,
+      }, ["Active tracks", (g) => g.road.sensor.tracks.length],
+      input + ". Age measures time since observation. LiDAR dots sample the returns. Select a track to highlight it.");
+      return show("Track forecast", {
+        ...observation, "Velocity XY · m/s": a ? vector([a.vx, a.vy]) : "—",
+        "0.5 s · m": vector(a?.future[0]), "1 s · m": vector(a?.future[1]), "2 s · m": vector(a?.future[2]),
+      }, risk, "Select a track to highlight its forecast. Dots show the estimated positions in map coordinates. Risk is a scene score.");
+    }
+    case "reasoning": {
+      const changes = frames.filter((g, i) => !i || frames[i - 1].decision !== g.decision ||
+        frames[i - 1].road.sensor.override !== g.road.sensor.override);
+      return show("Driving decisions", {
+        ...driver, "Est. signal": s.signal, Sensing: input, Tracks: s.tracks.length,
+        "Since · s": decimal(changes.at(-1).t),
+      }, risk, changes.slice(-5).map((g) => decimal(g.t) + " s · " + g.decision +
+        (g.road.sensor.override === "none" ? "" : " (" + g.road.sensor.override + ")")).join(" → "));
+    }
+    case "planning":
+      return show("Local driving route", {
+        ...driver, "Path points": r.path.length, "Path end · m": vector(r.path.at(-1)),
+        "To finish · m": progress, "Target · km/h": decimal(3.6 * r.target_speed, 1),
+      }, ["Estimated Y · m", (g) => g.road.sensor.pose[1]],
+      "The route starts at the estimated pose. X increases along the road, Y to the left.");
+    case "control":
+      return show("Kinematic bicycle", {
+        ...driver, "Target · km/h": decimal(3.6 * r.target_speed, 1), "Est. speed · km/h": decimal(3.6 * s.speed, 1),
+        "Steering · °": decimal(r.steering * 180 / Math.PI), "Acceleration · m/s²": decimal(r.accel),
+      }, ["Acceleration · m/s²", (g) => g.road.accel],
+      "Commands for the next simulated interval. An override identifies a change to the driver command.");
+  }
+}
 function inspectRoad(f, frames, meta, show) {
   const r = f.road;
+  if (r.sensor) return inspectSensor(f, frames, meta, show);
   const e = r.ego;
   const walkers = r.actors.filter((a) => a.kind === "person").length;
   const count = {
@@ -1479,8 +1685,11 @@ function inspectRoad(f, frames, meta, show) {
       return show(modes[r.mode][0], { ...control, Seed: meta.seed, "To finish · m": decimal(remaining) },
         speed, modes[r.mode][1] + " Synthetic traffic · simulation only.");
     case "simulation":
-      return show(modes[r.mode][0], { ...count, ...position, "To finish · m": decimal(remaining) },
-        speed, "Synthetic scene · " + r.profile + " driver · " + modes[r.mode][1]);
+      return show(modes[r.mode][0], {
+        ...count, ...position, "To finish · m": decimal(remaining),
+        ...(r.layout ? { Layout: r.layout.junction, Lanes: r.layout.lanes, "Lane width · m": decimal(r.layout.lane) } : {}),
+      }, speed, (r.layout ? "Oracle · ground truth" : "Synthetic scene") +
+        " · " + r.profile + " driver · " + modes[r.layout?.scenario ?? r.mode][1]);
     case "control":
       return show("Kinematic bicycle", {
         ...control, "Steering · °": decimal(r.steering * 180 / Math.PI),
@@ -1520,6 +1729,7 @@ function inspectRoad(f, frames, meta, show) {
   }
 }
 function inspectFrame(f) {
+  $("trackPicker").hidden = !f.road?.sensor || !["perception", "prediction"].includes(page);
   const frames = replay ? replay.frames.slice(0, index + 1) : observed;
   const meta = replay?.meta ?? live;
   const audited = inspectAudit(f, meta);
