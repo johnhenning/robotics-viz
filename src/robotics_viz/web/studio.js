@@ -48,6 +48,7 @@ const defaults = {
   delay: 0,
   obstacle: "scenario",
   controller: "baseline",
+  guidance: "local",
 };
 const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
 const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
@@ -61,6 +62,7 @@ function options() {
           dropout: +$("dropout").value,
           delay: +$("delay").value,
           controller: $("controller").value,
+          guidance: $("guidance").value,
           obstacle: $("obstacle").value,
         }
       : defaults),
@@ -1321,6 +1323,7 @@ function inspectFrame(f) {
         {
           Current: f.decision,
           Reason: f.reason,
+          Guidance: f.guidance ?? "local",
           "Tree action": f.task?.action,
           "Recovery ticks": f.task?.recovery_ticks,
           "Yield to track": f.hazard,
@@ -1338,6 +1341,7 @@ function inspectFrame(f) {
       return show(
         "Waypoint guidance",
         {
+          Guidance: f.guidance ?? "local",
           "A* points": f.candidate?.length,
           "Target XY · m": vector(f.waypoint),
           "Goal XY · m": vector(f.goal),
@@ -1345,7 +1349,7 @@ function inspectFrame(f) {
           "Remembered box": vector(f.map_change),
         },
         ["Waypoint gap · m", (g) => distance(g.ego, g.waypoint)],
-        "Dashed line shows active guidance. Green shows experimental A* on observed occupancy when a path exists. It does not steer the cart.",
+        "Dashed line shows active guidance. Green A* is diagnostic only. Hidden surfaces may obstruct it. Interactive guidance reserves extra space in this overlay and checks projected conflicts while yielding.",
       );
   }
 }

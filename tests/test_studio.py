@@ -396,3 +396,17 @@ def test_cloud_allowlist(tmp_path: Path) -> None:
         finally:
             http.shutdown()
             thread.join()
+
+
+def test_require_support_for_interaction_mode(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    s = Session(Fixture, Library(tmp_path), {"Mac mini": lambda m, t, o: Fixture(m, t)})
+    legacy = {k: v for k, v in DEFAULTS.items() if k != "guidance"}
+    s.reset("original", 1, options=legacy)
+    assert s.options["guidance"] == "local"
+    with pytest.raises(RuntimeError):
+        s.reset("crossing", 1, options={**legacy, "guidance": "interactive"})
+    with pytest.raises(ValueError):
+        s.reset("ant", 1, options={**legacy, "guidance": "interactive"})
+    assert s.mode == "original"
