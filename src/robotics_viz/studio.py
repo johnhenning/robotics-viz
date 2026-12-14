@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 Record = dict[str, Any]
 MODES = ("crossing", "original", "traffic", "changed")
+BODIES = ("humanoid", "ant", "swimmer")
 RATE = (0.25, 0.5, 1, 2)
 
 
@@ -51,14 +52,17 @@ class Library:
                 continue
         return sorted(rows, key=lambda r: r["created"], reverse=True)
 
-    def save(self, mode: str, seed: int, frames: list[Record], source: str) -> Record:
-        if mode not in MODES or not 1 <= len(frames) <= 600:
+    def save(
+        self, mode: str, seed: int, frames: list[Record], source: str, options: Record | None = None
+    ) -> Record:
+        if mode not in MODES + BODIES or not 1 <= len(frames) <= 600:
             raise ValueError("Invalid episode")
         key = secrets.token_hex(12)
         meta = dict(
             id=key,
             created=time.time(),
             source=source,
+            options=options or {},
             mode=mode,
             seed=seed,
             count=len(frames),
@@ -75,11 +79,25 @@ class Library:
         return meta
 
 
+Target = Callable[[str, int, Record], Episode]
+DEFAULTS = dict(goal=0.0, cap=1.05, policy="passive", effort=0.3)
+
+
 class Session:
     """One shared simulation clock. Replays remain entirely in the browser."""
 
-    def __init__(self, factory: Callable[[str, int], Episode], library: Library) -> None:
-        self.factory = factory
+    def __init__(
+        self,
+        factory: Callable[[str, int], Episode],
+        library: Library,
+        targets: dict[str, Target] | None = None,
+    ) -> None:
+        self.targets: dict[str, Target] = targets or {
+            "Mac mini": lambda mode, seed, opts: factory(mode, seed)
+        }
+        self.environments = MODES + BODIES if targets else MODES
+        self.target = next(iter(self.targets))
+        self.options = DEFAULTS.copy()
         self.library = library
         self.lock = threading.Condition()
         self.sequence = 0
@@ -93,10 +111,30 @@ class Session:
         self.seed = 41
         self.reset(self.mode, self.seed)
 
-    def reset(self, mode: str, seed: int) -> None:
-        if mode not in MODES or type(seed) is not int or not 0 <= seed <= 999999:
+    def reset(
+        self, mode: str, seed: int, target: str | None = None, options: Record | None = None
+    ) -> None:
+        if mode not in self.environments or type(seed) is not int or not 0 <= seed <= 999999:
             raise ValueError("Invalid scenario")
-        episode = self.factory(mode, seed)
+        host = self.target if target is None else target
+        opts = self.options if options is None else options
+        if (
+            not isinstance(host, str)
+            or host not in self.targets
+            or not isinstance(opts, dict)
+            or opts.keys() != DEFAULTS.keys()
+        ):
+            raise ValueError("Invalid execution target or options")
+        for key, values in (
+            ("goal", (-1.4, 0.0, 1.4)),
+            ("cap", (0.65, 1.05, 1.45)),
+            ("effort", (0.1, 0.3, 0.6)),
+        ):
+            if type(opts[key]) not in (int, float) or opts[key] not in values:
+                raise ValueError("Invalid scenario setting")
+        if opts["policy"] not in ("passive", "wave", "pulse"):
+            raise ValueError("Invalid control signal")
+        episode = self.targets[host](mode, seed, opts.copy())
         try:
             first = episode.step()
         except Exception:
@@ -104,6 +142,7 @@ class Session:
             raise
         if self.episode:
             self.episode.close()
+        self.target, self.options = host, opts.copy()
         self.episode = episode
         self.frames = [first]
         self.running = self.error = False
@@ -128,6 +167,10 @@ class Session:
             return dict(
                 sequence=self.sequence,
                 generation=self.generation,
+                targets=list(self.targets),
+                target=self.target,
+                options=self.options,
+                environments=self.environments,
                 running=self.running,
                 speed=self.speed,
                 mode=self.mode,
@@ -142,10 +185,15 @@ class Session:
             if req.get("generation") != self.generation:
                 raise ValueError("This episode has changed")
             if op == "save":
-                snapshot = self.mode, self.seed, list(self.frames)
+                snapshot = self.mode, self.seed, list(self.frames), self.target, self.options
             else:
                 if op == "reset":
-                    self.reset(req.get("mode", ""), req.get("seed", -1))
+                    self.reset(
+                        req.get("mode", ""),
+                        req.get("seed", -1),
+                        req.get("target"),
+                        req.get("options"),
+                    )
                 elif op == "start":
                     if self.frames[-1].get("done") or self.error:
                         raise ValueError("Reset the episode first")
@@ -165,7 +213,7 @@ class Session:
                 self.sequence += 1
                 self.lock.notify_all()
                 return self.state()
-        return self.library.save(*snapshot, "Mac mini")
+        return self.library.save(*snapshot)
 
     def clock(self) -> None:
         due = time.monotonic()
@@ -185,11 +233,11 @@ class Session:
                     self.error = True
                 self.sequence += 1
                 self.lock.notify_all()
-                due = max(due + 1 / (30 * self.speed), time.monotonic())
+                due = max(due + self.frames[-1].get("dt", 1 / 30) / self.speed, time.monotonic())
 
 
 def server(
-    session: Session, port: int, *, origin: str = "", login: str = ""
+    session: Session, port: int, *, origin: str = "", login: str = "", previews: Path | None = None
 ) -> ThreadingHTTPServer:
     if bool(origin) != bool(login) or (origin and not origin.startswith("https://")):
         raise ValueError("Remote access requires a Serve origin and owner login")
@@ -199,6 +247,17 @@ def server(
         raise ValueError("Invalid mount path")
     locals_ = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     static = Path(__file__).with_name("web")
+
+    media = {}
+    if previews:
+        for f in sorted(previews.glob("*.json")):
+            if not re.fullmatch("[a-z0-9-]+", f.stem) or f.is_symlink():
+                continue
+            video = f.with_suffix(".mp4")
+            if video.is_file() and not video.is_symlink():
+                meta = json.loads(f.read_bytes())
+                if meta["key"] == f.stem:
+                    media[f.stem] = (meta, video)
 
     class Handler(BaseHTTPRequestHandler):
         def allowed(self, write: bool = False) -> bool:
@@ -260,6 +319,46 @@ def server(
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 return
 
+        def video(self, path: Path) -> None:
+            size = path.stat().st_size
+            begin, end = 0, size - 1
+            value = self.headers.get("Range")
+            if value:
+                match = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", value)
+                if not match or not any(match.groups()):
+                    begin = size
+                elif match[1]:
+                    begin = int(match[1])
+                    if match[2]:
+                        end = min(end, int(match[2]))
+                else:
+                    begin = max(0, size - int(match[2]))
+            if begin > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            self.send_response(206 if value else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "private, no-store")
+            if value:
+                self.send_header("Content-Range", f"bytes {begin}-{end}/{size}")
+            remaining = end - begin + 1
+            self.send_header("Content-Length", str(remaining))
+            self.end_headers()
+            try:
+                with path.open("rb") as f:
+                    f.seek(begin)
+                    while remaining:
+                        chunk = f.read(min(remaining, 65536))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
         def do_GET(self) -> None:
             if not self.allowed():
                 self.send_error(403)
@@ -277,6 +376,14 @@ def server(
                 if path == "/" and mount and self.headers.get("Tailscale-User-Login"):
                     data = data.replace(b'"/studio.', b'"' + mount.encode() + b"/studio.")
                 self.send(data, kind)
+            elif path == "/api/datasets":
+                self.send(encode([meta for meta, _ in media.values()]))
+            elif path.startswith("/api/datasets/"):
+                key = path.removeprefix("/api/datasets/")
+                if key not in media:
+                    self.send_error(404)
+                else:
+                    self.video(media[key][1])
             elif path == "/api/live":
                 self.stream()
             elif path == "/api/state":
@@ -303,6 +410,8 @@ def server(
                 if not isinstance(req, dict):
                     raise ValueError("Expected object")
                 self.send(encode(session.command(req)))
+            except (RuntimeError, OSError):
+                self.send_error(503, "Simulation worker unavailable")
             except (TypeError, ValueError, OverflowError):
                 self.send_error(400, "Invalid or stale command")
 
@@ -319,8 +428,10 @@ def serve(
     *,
     origin: str = "",
     login: str = "",
+    targets: dict[str, Target] | None = None,
+    previews: Path | None = None,
 ) -> None:
-    session = Session(factory, Library(root))
-    with server(session, port, origin=origin, login=login) as http:
+    session = Session(factory, Library(root), targets)
+    with server(session, port, origin=origin, login=login, previews=previews) as http:
         threading.Thread(target=session.clock, daemon=True).start()
         http.serve_forever()

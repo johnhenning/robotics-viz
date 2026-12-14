@@ -807,3 +807,143 @@ body.expanded {
     max-height: 205px;
   }
 }
+
+.launcher,
+.parameters label {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+.launcher {
+  margin: 0 0 16px;
+  flex-wrap: wrap;
+}
+.launcher label,
+.parameters label {
+  font-weight: 500;
+  font-size: 14px;
+  color: #52637c;
+}
+.launcher select,
+.parameters select {
+  margin-left: 10px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.launcher button:enabled {
+  background: var(--blue);
+  color: white;
+}
+.parameters label {
+  margin: 10px 0;
+  justify-content: space-between;
+}
+.parameters select {
+  max-width: 65%;
+  font-size: 13px;
+}
+.parameters p,
+.dataPanel p {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.dataPanel {
+  margin-bottom: 28px;
+}
+#video {
+  width: 100%;
+  display: block;
+  max-height: 62vh;
+  background: #10192c;
+  border-radius: 10px;
+  margin: 14px 0;
+}
+#videoSpeed {
+  margin-left: auto;
+}
+#sequence {
+  max-width: 100%;
+  font-weight: 600;
+}
+#previewInfo {
+  margin-bottom: 0;
+}
+@media (max-width: 850px) {
+  .launcher {
+    gap: 8px;
+  }
+  .launcher label {
+    font-size: 13px;
+  }
+  .launcher select {
+    font-size: 14px;
+  }
+  .top {
+    gap: 8px;
+  }
+  nav button {
+    gap: 6px;
+    padding: 0 8px;
+  }
+}
+@media (max-width: 650px) {
+  .launcher {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto;
+    align-items: end;
+    gap: 6px;
+    margin: 0 0 10px;
+  }
+  .launcher label {
+    display: grid;
+    gap: 3px;
+    font-size: 12px;
+  }
+  .launcher select {
+    padding: 4px;
+    font-size: 13px;
+    margin: 0;
+    width: 100%;
+  }
+  .launcher button {
+    padding: 0 10px;
+  }
+  .top .wordmark {
+    justify-content: flex-start;
+  }
+  nav button {
+    font-size: 13px;
+    padding: 0 5px;
+  }
+  nav button svg {
+    width: 16px;
+  }
+  .parameters select {
+    max-width: 60%;
+  }
+  .intro {
+    margin-top: 13px;
+  }
+  .dataPanel .secondary {
+    padding: 0 8px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 420px) {
+  nav button svg {
+    display: none;
+  }
+  .intro h1 {
+    font-size: 20px;
+  }
+  .launcher label select {
+    font-size: 12px;
+  }
+  .launcher button {
+    font-size: 13px;
+  }
+  .dataPanel .buttons select {
+    max-width: 80px;
+  }
+}

@@ -88,3 +88,19 @@ positions. The dashed path goes from the estimated pose to the current waypoint.
 The outlined square marks the prior pallet position. Forecast dots represent
 tracked objects at future horizons. Tick compute excludes network and drawing
 time. Control requests are limited to the simulated episode.
+
+### Execution targets and sensor previews
+
+Supply a trusted mapping of display names to factories via `targets` to
+enable the multi-environment launcher. Each factory receives a scenario, seed
+and validated options. Only server-configured targets can run code. A reset
+constructs the new episode and checks its first frame before discarding the
+old one. A lost worker requires a reset. Each recording includes its source
+and settings. Warehouse is a custom navigation task. The additional articulated
+body views use Gymnasium geometry and open-loop inputs.
+
+The optional `previews` directory contains trusted pairs of `<key>.json`
+and `<key>.mp4`. Use lower-case letters, numbers and hyphens for keys. The
+manifest contains key, title, sensors, count and fps. The server indexes them
+at startup and supports HTTP byte ranges. Source datasets remain offline.
+Playback is independent of the selected live machine.

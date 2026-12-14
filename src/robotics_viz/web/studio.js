@@ -2,6 +2,9 @@
 const base = new URL(".", document.currentScript.src).pathname.slice(0, -1);
 const $ = (id) => document.getElementById(id);
 const modes = {
+  humanoid: ["Humanoid-v5", "Balance"],
+  ant: ["Ant-v5", "Quadruped"],
+  swimmer: ["Swimmer-v5", "Planar swimmer"],
   crossing: ["Warehouse crossing", "Moved pallet + agent"],
   original: ["Original layout", "Pallet in prior position"],
   traffic: ["Crossing traffic", "Original layout + agent"],
@@ -38,7 +41,180 @@ function labelled(parent, title, subtitle) {
   label.append(detail);
   parent.append(label);
 }
+const bodies = ["humanoid", "ant", "swimmer"];
+const choices = ["goal", "cap", "effort", "policy"];
+function options() {
+  return {
+    goal: Number($("goal").value),
+    cap: Number($("cap").value),
+    effort: Number($("effort").value),
+    policy: $("policy").value,
+  };
+}
+function configure(state) {
+  const old = live?.target;
+  $("host").replaceChildren(...state.targets.map((name) => new Option(name, name)));
+  $("host").value = state.target;
+  $("host").disabled = state.targets.length === 1;
+  $("environment").replaceChildren(new Option("Warehouse", "warehouse"));
+  for (const id of bodies)
+    if (state.environments.includes(id)) $("environment").add(new Option(modes[id][0], id));
+  $("environment").value = bodies.includes(state.mode) ? state.mode : "warehouse";
+  for (const id of choices) $(id).value = String(state.options[id]);
+  if (old && old !== state.target) notify("Running on " + state.target);
+}
+function draftMode() {
+  if ($("environment").value !== "warehouse") return $("environment").value;
+  return bodies.includes(selected) ? "crossing" : selected;
+}
+for (const id of ["host", "environment", ...choices]) $(id).onchange = settings;
+$("load").onclick = () => reset(draftMode(), $("seed").valueAsNumber, false, true);
+function setupTelemetry(body) {
+  document.querySelector(".display").hidden = body;
+  document.querySelector(".legend").hidden = body;
+  const names = body
+    ? [
+        ["Body height", "m"],
+        ["Contacts", ""],
+        ["Reward / tick", ""],
+      ]
+    : [
+        ["Command speed", "m/s"],
+        ["Clearance", "m"],
+        ["Pose error", "cm"],
+      ];
+  const stats = document.querySelector(".stats").children;
+  names.forEach(([name, unit], i) => {
+    stats[i].querySelector("small").textContent = name;
+    stats[i].querySelector("em").textContent = unit;
+  });
+}
+function drawBody(f, mode) {
+  const canvas = $("scene"),
+    ctx = canvas.getContext("2d"),
+    w = canvas.clientWidth,
+    h = canvas.clientHeight;
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const flat = $("flat").getAttribute("aria-pressed") === "true";
+  const human = mode === "humanoid",
+    swimmer = mode === "swimmer";
+  const s = Math.min(w / (swimmer ? 4.5 : 3.5), (h - 80) / (human ? 2.3 : swimmer ? 2.1 : 2.5));
+  const [x0, y0] = f.body;
+  function project([x, y, z]) {
+    x -= x0;
+    y -= y0;
+    return flat
+      ? [w / 2 + s * x, h / 2 - s * y]
+      : [
+          w / 2 + s * (x * 0.87 - y * 0.5),
+          h * 0.52 - s * (0.2 * x + 0.35 * y + 0.9 * z - (human ? 0.75 : swimmer ? 0 : 0.32)),
+        ];
+  }
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, "#0b1427");
+  bg.addColorStop(1, "#213e5a");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+  ctx.lineCap = "round";
+  function stroke(a, b, color, size) {
+    ctx.beginPath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = size;
+    ctx.moveTo(...a);
+    ctx.lineTo(...b);
+    ctx.stroke();
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.01) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(a[0], a[1], size / 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  for (let i = -32; i <= 32; i++) {
+    const a = Math.floor(2 * x0) * 0.5 + 0.5 * i,
+      b = Math.floor(2 * y0) * 0.5 + 0.5 * i;
+    stroke(project([a, y0 - 16, 0]), project([a, y0 + 16, 0]), "#87bfff30", 1);
+    stroke(project([x0 - 16, b, 0]), project([x0 + 16, b, 0]), "#87bfff30", 1);
+  }
+  const ids = f.segments.map((_, i) => i);
+  for (const i of ids) {
+    const [a, b] = f.segments[i].map(([x, y]) => project([x, y, 0]));
+    stroke(a, b, "#030a174f", 2.4 * s * f.radii[i]);
+  }
+  ids.sort((i, j) => f.segments[j][0][1] - f.segments[i][0][1]);
+  for (const i of ids) {
+    const [a, b] = f.segments[i].map(project);
+    const dia = Math.max(3, 2 * s * f.radii[i]);
+    stroke(a, b, "#0f2442", dia + 3);
+    stroke(a, b, i % 3 === 0 ? "#1783ef" : "#99c5ec", dia);
+    stroke(
+      [a[0], a[1] - dia * 0.16],
+      [b[0], b[1] - dia * 0.16],
+      i % 3 === 0 ? "#60bbff" : "#e0f0ff",
+      dia * 0.5,
+    );
+  }
+}
+function showStudio() {
+  $("media").hidden = true;
+  $("studio").hidden = false;
+  $("video").pause();
+  pressed($("datasets"), false);
+}
+const video = $("video");
+let previews = [];
+function selectPreview() {
+  const row = previews[$("sequence").selectedIndex];
+  if (!row) return;
+  $("dataTitle").textContent = row.title;
+  $("streams").textContent = row.sensors;
+  $("previewInfo").textContent =
+    "Read-only preview · " + row.count + " paired samples · nearest frames at " + row.fps + " Hz";
+  video.src = base + "/api/datasets/" + row.key;
+  video.onloadedmetadata = () => {
+    video.playbackRate = Number($("videoSpeed").value);
+  };
+}
+$("sequence").onchange = selectPreview;
+$("videoSpeed").onchange = () => (video.playbackRate = Number($("videoSpeed").value));
+for (const [id, dir] of [
+  ["previous", -1],
+  ["next", 1],
+])
+  $(id).onclick = () => {
+    video.pause();
+    const row = previews[$("sequence").selectedIndex];
+    if (row)
+      video.currentTime =
+        Math.max(0, Math.min(row.count - 1, Math.round(video.currentTime * row.fps) + dir)) /
+        row.fps;
+  };
+$("datasets").onclick = async () => {
+  const request = ++requestId;
+  try {
+    previews = await get("/api/datasets");
+    if (request !== requestId) return;
+    if (!previews.length) return notify("No sensor previews installed.");
+    playing = false;
+    replay = null;
+    $("studio").hidden = true;
+    $("media").hidden = false;
+    pressed($("datasets"), true);
+    pressed($("live"), false);
+    pressed($("library"), false);
+    $("sequence").replaceChildren(...previews.map((r) => new Option(r.title, r.key)));
+    selectPreview();
+  } catch {
+    notify("Could not load sensor previews.");
+  }
+};
 for (const [id, [name, description]] of Object.entries(modes)) {
+  if (bodies.includes(id)) continue;
   const b = document.createElement("button");
   b.dataset.mode = id;
   const moved = id === "crossing" || id === "changed";
@@ -58,34 +234,48 @@ for (const [id, [name, description]] of Object.entries(modes)) {
   $("modes").append(b);
 }
 function settings() {
-  for (const b of $("modes").children) pressed(b, b.dataset.mode === selected);
-  $("apply").disabled =
+  const isBody = bodies.includes(draftMode());
+  $("navOptions").hidden = $("modes").hidden = isBody;
+  $("bodyOptions").hidden = !isBody;
+  $("settingTitle").textContent = isBody ? "Actuation" : "Scenario";
+  for (const b of $("modes").children) pressed(b, b.dataset.mode === draftMode());
+  $("load").disabled = $("apply").disabled =
     !live ||
     pending ||
     !connected ||
     !$("seed").checkValidity() ||
-    (selected === live.mode && $("seed").valueAsNumber === live.seed);
+    (draftMode() === live.mode &&
+      $("seed").valueAsNumber === live.seed &&
+      $("host").value === live.target &&
+      choices.every((id) => options()[id] === live.options[id]));
+  $("load").textContent = pending ? "…" : "Load";
 }
 $("seed").required = true;
 $("seed").oninput = settings;
 function paint() {
+  if ($("studio").hidden) return;
   const frame = replay ? replay.frames[index] : live?.frame;
   if (!frame) return;
   const record = replay?.meta;
   const running = replay ? playing : live.running;
   const fault = !replay && live.error;
-  const last = replay ? replay.frames.length - 1 : 540;
+  const body = !!frame.segments;
+  const last = replay ? replay.frames.length - 1 : body ? 450 : 540;
   const ended = replay ? index === last : !!frame.done;
   const mode = record?.mode ?? live.mode;
   const disabled = !replay && (!connected || pending);
   $("title").textContent = modes[mode][0];
+  setupTelemetry(body);
+  $("timing").textContent = body
+    ? "Gymnasium · " + (frame.dt * 1000).toFixed(1) + " ms / tick"
+    : "30 Hz simulation · 300 Hz physics";
   $("subtitle").textContent = record
     ? record.source.toUpperCase() + "  /  SEED " + record.seed
-    : "SIMULATION STUDIO";
+    : "LIVE  /  " + live.target.toUpperCase();
   $("phase").textContent = fault
     ? "Error"
     : ended
-      ? outcomes[frame.done] || "End"
+      ? outcomes[frame.done] || (frame.done === "terminated" ? "Stopped" : "End")
       : running
         ? record
           ? "Replaying"
@@ -97,7 +287,11 @@ function paint() {
   $("timeline").max = last;
   $("timeline").disabled = !record || !last;
   $("timeline").value = record ? index : frame.tick;
-  $("total").textContent = record ? record.duration.toFixed(2) + " s" : "18 s";
+  $("total").textContent = record
+    ? record.duration.toFixed(2) + " s"
+    : body
+      ? (450 * frame.dt).toFixed(1) + " s"
+      : "18 s";
   $("frame").textContent = "Frame " + frame.tick;
   $("toggle").disabled = disabled || !!fault || last === 0;
   $("toggle").querySelector("span").textContent = running
@@ -117,25 +311,30 @@ function paint() {
   $("snapshot").disabled = disabled || !frame.tick;
   $("speed").value = String(record ? rate : live.speed);
   $("decision").textContent = frame.decision.charAt(0).toUpperCase() + frame.decision.slice(1);
-  $("velocity").textContent = Math.hypot(...frame.action).toFixed(2);
-  $("clearance").textContent = frame.clearance.toFixed(2);
-  $("error").textContent = (frame.error * 100).toFixed(2);
+  $("velocity").textContent = body
+    ? frame.body[2].toFixed(2)
+    : Math.hypot(...frame.action).toFixed(2);
+  $("clearance").textContent = body ? String(frame.contacts) : frame.clearance.toFixed(2);
+  $("error").textContent = body ? frame.reward.toFixed(2) : (frame.error * 100).toFixed(2);
   $("latency").textContent = frame.ms.toFixed(2);
   $("source").textContent =
-    (record ? record.source + " replay" : "Mac mini live") +
+    (record ? record.source + " replay" : live.target + " live") +
     " · MuJoCo · Seed " +
     (record?.seed ?? live.seed);
+  if (body) return drawBody(frame, mode);
   draw(frame, record ? replay.frames.slice(0, index + 1).map((f) => f.cart) : trail);
 }
 function update(state) {
   if (live && state.sequence < live.sequence) return;
   if (appliedGeneration !== state.generation) {
+    configure(state);
     selected = state.mode;
     $("seed").value = state.seed;
     appliedGeneration = state.generation;
     trail = [];
   }
-  if (!live || state.frame.tick !== live.frame.tick || !trail.length) trail.push(state.frame.cart);
+  if (!live || state.frame.tick !== live.frame.tick || !trail.length)
+    trail.push(state.frame.cart ?? state.frame.body);
   live = state;
   if (!replay) {
     settings();
@@ -150,6 +349,8 @@ async function get(url, options = {}) {
 async function control(op, options = {}, restart = false) {
   if (!connected || pending || !live || replay) return;
   pending = true;
+  settings();
+  paint();
   const post = (op, generation, opts = {}) =>
     get("/api/control", {
       method: "POST",
@@ -166,7 +367,11 @@ async function control(op, options = {}, restart = false) {
       if (restart) update(await post("start", result.generation));
     }
   } catch {
-    notify("Command failed. Check the connection and current run.");
+    notify(
+      op === "reset"
+        ? "Could not load that target. Check the host or choose Mac mini."
+        : "Command failed. Check the current run.",
+    );
     try {
       update(await get("/api/state"));
     } catch {
@@ -178,12 +383,21 @@ async function control(op, options = {}, restart = false) {
     paint();
   }
 }
-function reset(mode, seed, restart = false) {
+function reset(mode, seed, restart = false, apply = false) {
   if (live.frame.tick && !confirm("Reset the shared simulation? Unsaved frames will be lost."))
     return;
-  control("reset", { mode, seed }, restart);
+  control(
+    "reset",
+    {
+      mode,
+      seed,
+      target: apply ? $("host").value : live.target,
+      options: apply ? options() : live.options,
+    },
+    restart,
+  );
 }
-$("apply").onclick = () => reset(selected, $("seed").valueAsNumber);
+$("apply").onclick = $("load").onclick;
 $("snapshot").onclick = () => control("save");
 function seek(next) {
   playing = false;
@@ -194,7 +408,7 @@ function animate(now) {
   if (!playing || !replay) return;
   const next = Math.min(
     replay.frames.length - 1,
-    Math.max(0, Math.floor(((now - startTime) * 30 * rate) / 1000)),
+    Math.max(0, Math.floor(((now - startTime) * rate) / (1000 * (replay.frames[0].dt ?? 1 / 30)))),
   );
   if (next !== index) {
     index = next;
@@ -204,7 +418,7 @@ function animate(now) {
   if (playing) requestAnimationFrame(animate);
 }
 function syncPlayback() {
-  startTime = performance.now() - (index * 1000) / (30 * rate);
+  startTime = performance.now() - (index * 1000 * (replay.frames[0].dt ?? 1 / 30)) / rate;
 }
 $("toggle").onclick = () => {
   if (replay) {
@@ -230,6 +444,8 @@ $("speed").onchange = (e) => {
   }
 };
 function changeView(record = null) {
+  showStudio();
+  $("launcher").hidden = !!record;
   requestId++;
   replay = record;
   index = 0;
@@ -267,7 +483,7 @@ function list() {
     );
     const note = document.createElement("small");
     note.textContent =
-      (outcomes[r.outcome] || "Snapshot") +
+      (outcomes[r.outcome] || (r.outcome === "terminated" ? "Stopped" : "Snapshot")) +
       " · " +
       new Date(r.created * 1000).toLocaleString(undefined, {
         dateStyle: "short",
