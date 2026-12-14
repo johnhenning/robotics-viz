@@ -113,6 +113,7 @@ def test_experiment_pages(tmp_path: Path, width: int) -> None:
         missions=planner,
     )
     original = session.generation, session.episode, session.sequence
+    saved = session.library.save(session.mode, session.seed, session.frames, "fixture")
     menus = {
         "warehouse": ("warehouse",),
         "locomotion": BODIES,
@@ -138,6 +139,29 @@ def test_experiment_pages(tmp_path: Path, width: int) -> None:
             page.goto(base)
             page.wait_for_selector("#details dd")
             assert page.locator("#experimentNav a").count() == 5
+
+            # Hold the recording response until after the user leaves Live for
+            # an experiment. A stale download must not take over its timeline.
+            url = f"http://127.0.0.1:{http.server_port}/api/recordings/{saved['id']}"
+            pending = []
+            page.route(url, pending.append, times=1)
+            with page.expect_request(url):
+                page.click("#library")
+            page.click('[data-experiment="driving"]')
+            with page.expect_event("requestfinished", predicate=lambda r: r.url == url):
+                pending[0].continue_()
+            page.evaluate(
+                "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+            )
+            assert page.url == base + "/driving"
+            assert page.is_visible("#roadOptions") and not page.is_visible("#collection")
+            assert page.get_attribute("#live", "aria-pressed") == "true"
+            page.go_back()
+            assert page.url == base
+            assert page.input_value("#environment") == "warehouse"
+            assert page.is_visible("#navOptions") and not page.is_visible("#roadOptions")
+            assert page.locator('#environment option[value="city"]').count() == 1
+
             for name, expected in menus.items():
                 link = page.locator(f'#experimentNav [data-experiment="{name}"]')
                 link.click()
@@ -194,6 +218,81 @@ def test_experiment_pages(tmp_path: Path, width: int) -> None:
             assert len(planner.jobs.starts) == 1
             assert not controls and not errors
             assert original == (session.generation, session.episode, session.sequence)
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_warehouse_experiment_draft(tmp_path: Path, width: int) -> None:
+    api = pytest.importorskip("playwright.sync_api")
+    methods = {"backend": ["cpp", "python"], "belief": ["gaussian", "robust"]}
+
+    class SupervisedCart(Cart):
+        def __init__(self, mode: str, seed: int, options: Record) -> None:
+            self.options = options
+
+        def step(self) -> Record:
+            return dict(
+                super().step(),
+                warehouse_methods={k: self.options[k] for k in methods},
+                reasoning=self.options["reasoning"],
+                agent=None,
+                safety=dict(
+                    mode=self.options["safety"],
+                    source="initial",
+                    reason="stationary",
+                    request=[0, 0],
+                    velocity=[0, 0],
+                    age_ns=0,
+                    requested_mps=0,
+                    target_mps=0,
+                    gap_m=None,
+                ),
+            )
+
+    session = Session(
+        lambda m, s: Cart(),
+        Library(tmp_path),
+        {"Mac mini": SupervisedCart},
+        supervision=True,
+        warehouse_methods=methods,
+        driving=True,
+        road_sensors=True,
+    )
+    with server(session, 0) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": width, "height": 900}, is_mobile=width < 600)
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            base = f"http://127.0.0.1:{http.server_port}"
+            page.goto(base + "/simulation/warehouse")
+            page.select_option("#method-backend", "python")
+            page.click('#modes [data-mode="changed"]')
+            if width < 600:
+                page.select_option("#workspace", "belief")
+            else:
+                page.click('#pages [data-page="belief"]')
+            page.select_option("#method-belief", "robust")
+            page.go_back()
+            api.expect(page.locator("#environment option")).to_have_count(1)
+            assert page.input_value("#method-backend") == "python"
+            page.go_forward()
+            assert page.input_value("#method-belief") == "robust"
+            assert page.locator('#environment option[value="city"]').count() == 1
+            assert session.generation == 1
+            with page.expect_response("**/api/control") as reset:
+                page.click("#applyMethods")
+            state = reset.value.json()
+            assert state["mode"] == "changed"
+            assert state["frame"]["warehouse_methods"] == {"backend": "python", "belief": "robust"}
+            assert session.generation == 2
+            assert not errors
             browser.close()
         finally:
             http.shutdown()

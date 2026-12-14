@@ -164,6 +164,19 @@ const policyNames = {
   "tqc-ballast": "TQC · Payload compensation",
   ppo: "PPO · Hugging Face",
 };
+function environmentMenu(state, mode) {
+  const menu = $("environment");
+  menu.replaceChildren();
+  for (const id of ["warehouse", "grasp", ...bodies, ...Object.keys(drives)]) {
+    if (experiment && experiment !== "vla" && experimentType(id) !== experiment) continue;
+    if (id !== "warehouse" && !state.environments.includes(id)) continue;
+    if (id === "random" && state.road_sensors !== true) continue;
+    menu.add(new Option(id === "warehouse" ? "Warehouse" : modes[id][0], id));
+  }
+  menu.value = warehouse(mode) ? "warehouse" : mode;
+  if (menu.length && menu.selectedIndex < 0) menu.selectedIndex = 0;
+  if (driving(menu.value) || menu.value === "grasp") $("host").value = "Mac mini";
+}
 function configure(state) {
   const selector = $("policy");
   for (const node of selector.querySelectorAll("[data-trained]")) node.remove();
@@ -176,18 +189,7 @@ function configure(state) {
   $("host").replaceChildren(...state.targets.map((name) => new Option(name, name)));
   $("host").value = state.target;
   $("host").disabled = state.targets.length === 1;
-  $("environment").replaceChildren(new Option("Warehouse", "warehouse"));
-  for (const id of ["grasp", ...bodies, ...Object.keys(drives)])
-    if (state.environments.includes(id) && (id !== "random" || state.road_sensors === true))
-      $("environment").add(new Option(modes[id][0], id));
-  $("environment").value = warehouse(state.mode) ? "warehouse" : state.mode;
-  if (experiment && experiment !== "vla") {
-    const selector = $("environment");
-    for (const option of [...selector.options])
-      if (experimentType(option.value) !== experiment) option.remove();
-    if (selector.length && selector.selectedIndex < 0) selector.selectedIndex = 0;
-    if (driving(draftMode()) || draftMode() === "grasp") $("host").value = "Mac mini";
-  }
+  environmentMenu(state, state.mode);
   $("graspPolicy").options[1].disabled = !state.learned;
   $("graspPolicy").value = state.mode === "grasp" ? state.options.policy : "visual";
   $("profile").value = state.options.profile ?? "normal";
@@ -1345,7 +1347,10 @@ function navigate(key, push = true, type = "") {
   const changed = type !== experiment;
   experiment = type;
   page = key;
-  if (experiment && replay) changeView();
+  if (experiment) {
+    if (replay) changeView();
+    else requestId++; // Discard any pending recording or catalog read started in Live.
+  }
   if (changed && experiment) invalidateMission();
   $("experimentNav").hidden = key !== "simulation" && key !== "";
   for (const link of $("experimentNav").children) {
@@ -1355,8 +1360,16 @@ function navigate(key, push = true, type = "") {
   $("studio").classList.toggle("vlaOnly", type === "vla");
   $("studio").classList.toggle("experiment", !!type);
   if (changed && live) {
-    configure(live);
-    selected = live.mode;
+    // Switching between the live experiment and its inspectors only changes
+    // the menu. Keep uncommitted methods, host and scenario until Load.
+    const mode = draftMode();
+    const domain = type && type !== "vla" ? type : experimentType(live.mode);
+    if (mode && experimentType(mode) === domain) {
+      environmentMenu(live, mode);
+    } else {
+      configure(live);
+      selected = live.mode;
+    }
     settings();
   }
   document.title = (type ? experiments[type][0] : pages[key]) + " · RoboLab";
