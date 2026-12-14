@@ -1141,3 +1141,45 @@ body.expanded {
     bottom: 8px;
   }
 }
+
+#cloudPanel {
+  margin-top: 18px;
+  border-top: 1px solid var(--border);
+  padding-top: 15px;
+}
+#cloud {
+  position: static;
+  display: block;
+  width: 100%;
+  height: clamp(245px, 45vh, 510px);
+  background: #101b2d;
+  border-radius: 12px;
+  margin: 10px 0;
+  touch-action: none;
+  cursor: grab;
+}
+#cloud:active {
+  cursor: grabbing;
+}
+.cloudTools {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.cloudTools label {
+  display: grid;
+  flex: 1;
+  min-width: 92px;
+  font-size: 13px;
+  color: var(--muted);
+  gap: 6px;
+}
+.cloudTools input {
+  width: 100%;
+  min-width: 0;
+  accent-color: #3163ea;
+}
+#cloudInfo {
+  font-variant-numeric: tabular-nums;
+}

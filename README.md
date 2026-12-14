@@ -138,3 +138,14 @@ the initial frame. Switching to another environment clears the trained policy.
 Use the Control page to inspect step count, return, forward displacement,
 inference time and model revision. The viewer does not load weights itself.
 See [the worker project](https://github.com/johnhenning/robotics-lab) for setup.
+
+### Registered depth playback
+
+The dataset player can orbit and zoom an optical-frame point cloud synchronized
+to the selected preview. Select Show 3D, then scrub or step the video. Precompute
+the optional key.cloud directory beside the existing key.mp4 and key.json.
+The server only serves numbered frames in an indexed sequence under the same
+access controls. Each file starts with RDC1, a little-endian uint32 frame number
+and two float64 capture timestamps in seconds (RGB then depth). Each following
+point has three signed int16 camera coordinates in millimetres and three RGB
+bytes. At most 4,800 points per frame. This is single-view geometry.

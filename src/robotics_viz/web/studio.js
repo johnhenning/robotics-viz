@@ -202,6 +202,7 @@ let previews = [];
 function selectPreview() {
   const row = previews[$("sequence").selectedIndex];
   if (!row) return;
+  resetCloud(row);
   $("dataTitle").textContent = row.title;
   $("streams").textContent = row.sensors;
   $("previewInfo").textContent =
@@ -222,7 +223,7 @@ for (const [id, dir] of [
     const row = previews[$("sequence").selectedIndex];
     if (row)
       video.currentTime =
-        Math.max(0, Math.min(row.count - 1, Math.round(video.currentTime * row.fps) + dir)) /
+        Math.max(0, Math.min(row.count - 1, Math.floor(video.currentTime * row.fps + 1e-5) + dir)) /
         row.fps;
   };
 async function showDatasets() {
@@ -1348,4 +1349,145 @@ function inspectFrame(f) {
       );
   }
 }
+
+// The RGB-D source pair is indexed by the presented video frame.
+const cloudCanvas = $("cloud");
+let cloudRow,
+  cloudFrame = -1,
+  cloudRequest,
+  vertices = [],
+  pitch = 0.1,
+  drag;
+function resetCloud(row) {
+  cloudRequest?.abort();
+  cloudRow = row;
+  cloudFrame = -1;
+  vertices = [];
+  $("cloudPanel").hidden = !row.cloud;
+  $("cloudBody").hidden = true;
+  $("cloudToggle").textContent = "Show 3D";
+  pressedCloud(false);
+}
+function pressedCloud(open) {
+  $("cloudToggle").setAttribute("aria-expanded", String(open));
+}
+function drawCloud() {
+  if ($("cloudBody").hidden || !cloudCanvas.clientWidth) return;
+  const dpr = Math.min(devicePixelRatio, 2),
+    w = cloudCanvas.clientWidth,
+    h = cloudCanvas.clientHeight;
+  cloudCanvas.width = w * dpr;
+  cloudCanvas.height = h * dpr;
+  const ctx = cloudCanvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const yaw = (Number($("yawCloud").value) * Math.PI) / 180;
+  const cy = Math.cos(yaw),
+    sy = Math.sin(yaw),
+    cp = Math.cos(pitch),
+    sp = Math.sin(pitch);
+  const zoom = Number($("zoomCloud").value) / 100,
+    focal = Math.min(w * 0.76, h * 1.05) * zoom;
+  const pts = [];
+  for (const [x, y, z, color] of vertices) {
+    const u = cy * x + sy * (z - 2),
+      v = -sy * x + cy * (z - 2);
+    const depth = 2 + cp * v + sp * y;
+    if (depth < 0.12) continue;
+    const px = w / 2 + (u * focal) / depth,
+      py = h / 2 + ((cp * y - sp * v) * focal) / depth;
+    if (px >= 0 && py >= 0 && px < w && py < h) pts.push([depth, px, py, color]);
+  }
+  pts.sort((a, b) => b[0] - a[0]);
+  const size = Math.max(2, Math.min(10, focal / 78));
+  for (const [, x, y, color] of pts) {
+    ctx.fillStyle = color;
+    ctx.fillRect(x - size / 2, y - size / 2, size, size);
+  }
+}
+async function showCloud(seconds) {
+  if (!cloudRow?.cloud || $("cloudBody").hidden || $("media").hidden) return;
+  const i = Math.min(cloudRow.count - 1, Math.floor(seconds * cloudRow.fps + 1e-5));
+  if (i === cloudFrame) return;
+  cloudFrame = i;
+  cloudRequest?.abort();
+  const req = (cloudRequest = new AbortController());
+  $("cloudInfo").textContent = "Loading frame " + i + "…";
+  try {
+    const response = await fetch(base + "/api/clouds/" + cloudRow.key + "/" + i, {
+      signal: req.signal,
+    });
+    if (!response.ok) throw Error();
+    const data = new DataView(await response.arrayBuffer());
+    if (req.signal.aborted) return;
+    if (data.getUint32(0) !== 0x52444331 || data.getUint32(4, true) !== i) throw Error();
+    const points = [];
+    for (let j = 24; j < data.byteLength; j += 9) {
+      points.push([
+        data.getInt16(j, true) / 1000,
+        data.getInt16(j + 2, true) / 1000,
+        data.getInt16(j + 4, true) / 1000,
+        "rgb(" +
+          data.getUint8(j + 6) +
+          "," +
+          data.getUint8(j + 7) +
+          "," +
+          data.getUint8(j + 8) +
+          ")",
+      ]);
+    }
+    vertices = points;
+    const skew = (data.getFloat64(16, true) - data.getFloat64(8, true)) * 1000;
+    $("cloudInfo").textContent =
+      "Frame " +
+      i +
+      " · " +
+      vertices.length.toLocaleString() +
+      " points · depth − RGB " +
+      skew.toFixed(1) +
+      " ms";
+    drawCloud();
+  } catch {
+    if (req.signal.aborted) return;
+    vertices = [];
+    drawCloud();
+    $("cloudInfo").textContent = "Cloud unavailable for frame " + i;
+  }
+}
+$("cloudToggle").onclick = () => {
+  const open = $("cloudBody").hidden;
+  $("cloudBody").hidden = !open;
+  $("cloudToggle").textContent = open ? "Hide 3D" : "Show 3D";
+  pressedCloud(open);
+  cloudRequest?.abort();
+  cloudFrame = -1;
+  if (open) showCloud(video.currentTime);
+};
+for (const event of ["seeked", "pause", "loadeddata"])
+  video.addEventListener(event, () => showCloud(video.currentTime));
+if (video.requestVideoFrameCallback) {
+  const present = (_, meta) => {
+    showCloud(meta.mediaTime);
+    video.requestVideoFrameCallback(present);
+  };
+  video.requestVideoFrameCallback(present);
+} else video.addEventListener("timeupdate", () => showCloud(video.currentTime));
+cloudCanvas.onpointerdown = (e) => {
+  cloudCanvas.setPointerCapture(e.pointerId);
+  drag = [e.clientX, e.clientY, Number($("yawCloud").value), pitch];
+};
+cloudCanvas.onlostpointercapture = () => (drag = null);
+cloudCanvas.onpointermove = (e) => {
+  if (!drag) return;
+  $("yawCloud").value = drag[2] + (e.clientX - drag[0]) * 0.4;
+  pitch = Math.max(-1.2, Math.min(1.2, drag[3] - (e.clientY - drag[1]) * 0.006));
+  drawCloud();
+};
+$("yawCloud").oninput = $("zoomCloud").oninput = drawCloud;
+$("cloudReset").onclick = () => {
+  pitch = 0;
+  $("yawCloud").value = 0;
+  $("zoomCloud").value = 100;
+  drawCloud();
+};
+new ResizeObserver(drawCloud).observe(cloudCanvas);
 locate();
