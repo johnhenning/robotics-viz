@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+from .experiments import Experiments
+
 Record = dict[str, Any]
 MODES = ("crossing", "original", "traffic", "changed")
 BODIES = ("humanoid", "ant", "swimmer")
@@ -331,7 +333,13 @@ class Session:
 
 
 def server(
-    session: Session, port: int, *, origin: str = "", login: str = "", previews: Path | None = None
+    session: Session,
+    port: int,
+    *,
+    origin: str = "",
+    login: str = "",
+    previews: Path | None = None,
+    experiments: Experiments | None = None,
 ) -> ThreadingHTTPServer:
     if bool(origin) != bool(login) or (origin and not origin.startswith("https://")):
         raise ValueError("Remote access requires a Serve origin and owner login")
@@ -341,6 +349,7 @@ def server(
         raise ValueError("Invalid mount path")
     locals_ = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     static = Path(__file__).with_name("web")
+    trials = experiments or Experiments({})
 
     media = {}
     if previews:
@@ -480,6 +489,8 @@ def server(
                 if path == "/" and mount and self.headers.get("Tailscale-User-Login"):
                     data = data.replace(b'"/studio.', b'"' + mount.encode() + b"/studio.")
                 self.send(data, kind)
+            elif path == "/api/methods":
+                self.send(encode(trials.catalog()))
             elif path == "/api/datasets":
                 self.send(encode([meta for meta, _ in media.values()]))
             elif path.startswith("/api/clouds/"):
@@ -532,7 +543,7 @@ def server(
                 self.send_error(404)
 
         def do_POST(self) -> None:
-            if self.path != "/api/control" or not self.allowed(True):
+            if self.path not in ("/api/control", "/api/methods") or not self.allowed(True):
                 self.send_error(403)
                 return
             try:
@@ -542,7 +553,10 @@ def server(
                 req = json.loads(self.rfile.read(size))
                 if not isinstance(req, dict):
                     raise ValueError("Expected object")
-                self.send(encode(session.command(req)))
+                result = (
+                    trials.compare(req) if self.path == "/api/methods" else session.command(req)
+                )
+                self.send(encode(result))
             except RuntimeError, OSError:
                 self.send_error(503, "Simulation worker unavailable")
             except TypeError, ValueError, OverflowError:
@@ -564,8 +578,11 @@ def serve(
     targets: dict[str, Target] | None = None,
     previews: Path | None = None,
     policies: list[str] | None = None,
+    experiments: Experiments | None = None,
 ) -> None:
     session = Session(factory, Library(root), targets, policies)
-    with server(session, port, origin=origin, login=login, previews=previews) as http:
+    with server(
+        session, port, origin=origin, login=login, previews=previews, experiments=experiments
+    ) as http:
         threading.Thread(target=session.clock, daemon=True).start()
         http.serve_forever()
