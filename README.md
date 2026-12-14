@@ -16,22 +16,10 @@ the same XY frame, in metres and square metres. Both overlays default to 95%
 marginal probability. The position and yaw overlays do not encode their joint
 correlations or measure calibration.
 
-```python
-from pathlib import Path
-import numpy as np
-from robotics_viz import record
+[View the example](examples/guide/uncertainty.py)
 
-pose = np.array([1.0, 0.5, 0.3])  # x, y, yaw in radians
-cov = np.array([[0.04, 0.01], [0.01, 0.02]])
-color = (80, 200, 240)
-with record(Path("reports/uncertainty.rrd")) as scene:
-    scene.time(0.0)
-    scene.ellipses("robot/xy", pose[None, :2], cov[None], color)
-    scene.heading("robot/yaw", pose, 0.04, color, length=0.8, z=0.02)
-    scene.ellipses("tracks/xy", np.array([[2.0, 3.0]]), cov[None], (240, 150, 60))
-    scene.time(0.1)
-    scene.ellipses("tracks/xy", np.empty((0, 2)), np.empty((0, 2, 2)), color)
-    scene.clear("robot/yaw")
+```sh
+uv run --locked examples/guide/uncertainty.py
 ```
 
 For each of N centers, pass a symmetric positive semidefinite 2×2 covariance.
