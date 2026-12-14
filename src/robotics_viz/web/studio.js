@@ -2,7 +2,7 @@
 const base = new URL(".", document.currentScript.src).pathname.slice(0, -1);
 const $ = (id) => document.getElementById(id);
 const modes = {
-  humanoid: ["Humanoid-v5", "Balance"],
+  humanoid: ["Humanoid-v5", "Locomotion"],
   ant: ["Ant-v5", "Quadruped"],
   swimmer: ["Swimmer-v5", "Planar swimmer"],
   crossing: ["Warehouse crossing", "Moved pallet + agent"],
@@ -70,7 +70,15 @@ function options() {
     policy: $("policy").value,
   };
 }
+const policyNames = { tqc: "TQC · Run", ppo: "PPO · Hugging Face" };
 function configure(state) {
+  const selector = $("policy");
+  for (const node of selector.querySelectorAll("[data-trained]")) node.remove();
+  for (const key of state.policies ?? []) {
+    const item = new Option(policyNames[key], key);
+    item.dataset.trained = "true";
+    selector.add(item);
+  }
   const old = live?.target;
   $("host").replaceChildren(...state.targets.map((name) => new Option(name, name)));
   $("host").value = state.target;
@@ -87,6 +95,10 @@ function draftMode() {
   return bodies.includes(selected) ? "crossing" : selected;
 }
 for (const id of ["host", "environment", ...choices]) $(id).onchange = settings;
+$("environment").onchange = () => {
+  if (draftMode() === "humanoid" && live?.policies?.includes("tqc")) $("policy").value = "tqc";
+  settings();
+};
 $("load").onclick = () => reset(draftMode(), $("seed").valueAsNumber, false, true);
 function setupTelemetry(body) {
   document.querySelector(".display").hidden = body;
@@ -265,6 +277,24 @@ for (const [id, [name, description]] of Object.entries(modes)) {
 function settings() {
   $("experiments").hidden = !localCart();
   const isBody = bodies.includes(draftMode());
+  const humanoid = draftMode() === "humanoid";
+  const selector = $("policy");
+  if (!humanoid && policyNames[selector.value]) selector.value = "passive";
+  const learned = !!policyNames[selector.value];
+  for (const option of selector.querySelectorAll("[data-trained]"))
+    option.disabled = option.hidden = !humanoid;
+  const label = $("policyLabel");
+  if (humanoid && label.parentElement !== $("launcher"))
+    $("launcher").insertBefore(label, $("load"));
+  if (!humanoid && label.parentElement !== $("bodyOptions"))
+    $("bodyOptions").insertBefore(label, $("effort").parentElement);
+  $("effort").parentElement.hidden = learned;
+  $("policyInfo").textContent = learned
+    ? (selector.value === "tqc"
+        ? "Cloud-Hanh TQC · deterministic running policy."
+        : "Hwihwa-Lab PPO · early training checkpoint. Falls are common.") +
+      " The policy uses feedback from 348 observations to control 17 joints."
+    : "Open-loop signal. An unstable body may fall.";
   $("navOptions").hidden = $("modes").hidden = isBody;
   $("bodyOptions").hidden = !isBody;
   $("settingTitle").textContent = isBody ? "Actuation" : "Scenario";
@@ -290,7 +320,7 @@ function paint() {
   const running = replay ? playing : live.running;
   const fault = !replay && live.error;
   const body = !!frame.segments;
-  const last = replay ? replay.frames.length - 1 : body ? 450 : 540;
+  const last = replay ? replay.frames.length - 1 : body ? (frame.limit ?? 450) : 540;
   const ended = replay ? index === last : !!frame.done;
   const mode = record?.mode ?? live.mode;
   const disabled = !replay && (!connected || pending);
@@ -324,7 +354,7 @@ function paint() {
   $("total").textContent = record
     ? record.duration.toFixed(2) + " s"
     : body
-      ? (450 * frame.dt).toFixed(1) + " s"
+      ? ((frame.limit ?? 450) * frame.dt).toFixed(1) + " s"
       : "18 s";
   $("frame").textContent = "Frame " + frame.tick;
   $("toggle").disabled = disabled || !!fault || last === 0;
@@ -344,7 +374,13 @@ function paint() {
   $("restart").disabled = $("speed").disabled = disabled;
   $("snapshot").disabled = disabled || !frame.tick;
   $("speed").value = String(record ? rate : live.speed);
-  $("decision").textContent = frame.decision.charAt(0).toUpperCase() + frame.decision.slice(1);
+  $("distance").hidden = !frame.actor_sha256;
+  if (frame.actor_sha256)
+    $("distance").textContent =
+      frame.decision.toUpperCase() + "  ·  " + frame.forward_m.toFixed(2) + " m forward";
+  $("decision").textContent = frame.actor_sha256
+    ? frame.decision.toUpperCase()
+    : frame.decision.charAt(0).toUpperCase() + frame.decision.slice(1);
   $("velocity").textContent = body
     ? frame.body[2].toFixed(2)
     : Math.hypot(...frame.action).toFixed(2);
@@ -530,7 +566,8 @@ function list() {
     const b = document.createElement("button");
     labelled(
       b,
-      modes[r.mode][0],
+      modes[r.mode][0] +
+        (policyNames[r.options?.policy] ? " · " + r.options.policy.toUpperCase() : ""),
       r.source + " · Seed " + r.seed + " · " + r.duration.toFixed(2) + " s",
     );
     const note = document.createElement("small");
@@ -1156,6 +1193,20 @@ function inspectFrame(f) {
           ". Both columns include samples through the current simulation time or run end. Compare matching scenarios for accuracy.",
       );
     case "control":
+      if (f.actor_sha256)
+        return show(
+          "Humanoid feedback policy",
+          {
+            Policy: policyNames[f.decision],
+            "Forward · m": decimal(f.forward_m),
+            Steps: f.steps,
+            "Episode return": decimal(f.episode_return),
+            "Inference / tick · ms": decimal(f.inference_ms),
+            Revision: f.revision.slice(0, 10),
+          },
+          ["Forward displacement · m", (g) => g.forward_m],
+          "One observation and action per Gymnasium step. Each displayed tick includes up to two steps.",
+        );
       return show(
         f.body ? "Open-loop actuation" : "Planar velocity request",
         f.body
@@ -1176,7 +1227,7 @@ function inspectFrame(f) {
             },
         f.body ? reward : ["Command speed · m/s", speed],
         f.body
-          ? "Simulated signal only. No trained feedback policy."
+          ? "Open-loop signal for this run."
           : "Requested velocities in map axes · simulated cart only",
       );
   }

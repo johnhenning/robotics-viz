@@ -112,7 +112,9 @@ class Session:
         factory: Callable[[str, int], Episode],
         library: Library,
         targets: dict[str, Target] | None = None,
+        policies: list[str] | None = None,
     ) -> None:
+        self.policies = [p for p in ("tqc", "ppo") if targets and p in (policies or [])]
         self._accepts_options = bool(targets)
         self.targets: dict[str, Target] = targets or {
             "Mac mini": lambda mode, seed, opts: factory(mode, seed)
@@ -170,7 +172,8 @@ class Session:
         ):
             if type(opts[key]) not in (int, float) or opts[key] not in values:
                 raise ValueError("Invalid scenario setting")
-        if opts["policy"] not in ("passive", "wave", "pulse"):
+        learned = mode == "humanoid" and opts["policy"] in self.policies
+        if not learned and opts["policy"] not in ("passive", "wave", "pulse"):
             raise ValueError("Invalid control signal")
         if not self._accepts_options and opts != DEFAULTS:
             raise ValueError("The two-argument factory cannot apply custom options")
@@ -178,6 +181,10 @@ class Session:
         episode = self.targets[host](mode, seed, opts.copy())
         try:
             first = episode.step()
+            if learned and (
+                first.get("decision") != opts["policy"] or not first.get("actor_sha256")
+            ):
+                raise RuntimeError("Target does not support requested actor")
         except Exception:
             episode.close()
             raise
@@ -225,6 +232,7 @@ class Session:
                 target=self.target,
                 options=self.options,
                 environments=self.environments,
+                policies=self.policies,
                 running=self.running,
                 speed=self.speed,
                 mode=self.mode,
@@ -510,8 +518,9 @@ def serve(
     login: str = "",
     targets: dict[str, Target] | None = None,
     previews: Path | None = None,
+    policies: list[str] | None = None,
 ) -> None:
-    session = Session(factory, Library(root), targets)
+    session = Session(factory, Library(root), targets, policies)
     with server(session, port, origin=origin, login=login, previews=previews) as http:
         threading.Thread(target=session.clock, daemon=True).start()
         http.serve_forever()

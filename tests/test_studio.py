@@ -333,3 +333,34 @@ def test_catalog_refresh_and_isolation(tmp_path: Path, monkeypatch: pytest.Monke
     assert lib.catalog() == []
     path.symlink_to(new)
     assert lib.catalog() == []
+
+
+def test_trained_policies_require_capable_humanoid_target(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    class Actor(Fixture):
+        def step(self) -> Record:
+            return {**super().step(), "actor_sha256": "test", "decision": "tqc"}
+
+    session = Session(
+        Fixture,
+        Library(tmp_path),
+        {
+            "Local": lambda mode, seed, opts: Actor(mode, seed),
+            "Old": lambda mode, seed, opts: Fixture(mode, seed),
+        },
+        policies=["tqc", "unknown"],
+    )
+    assert session.state()["policies"] == ["tqc"]
+    options = {**DEFAULTS, "policy": "tqc"}
+    for invalid in ("crossing", "ant", "swimmer"):
+        with pytest.raises(ValueError):
+            session.reset(invalid, 42, "Local", options)
+    with pytest.raises(ValueError):
+        session.reset("humanoid", 42, "Local", {**DEFAULTS, "policy": "ppo"})
+    with pytest.raises(RuntimeError):
+        session.reset("humanoid", 42, "Old", options)
+    assert session.generation == 1
+    session.reset("humanoid", 42, "Local", options)
+    meta = session.command(dict(op="save", generation=2))
+    assert meta["options"]["policy"] == "tqc"
