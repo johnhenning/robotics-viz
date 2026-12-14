@@ -712,7 +712,8 @@ def test_tqc_heading_ramp(tmp_path: Path, width: int) -> None:
 
 
 @pytest.mark.parametrize("width", [1440, 390])
-def test_body_trials(tmp_path: Path, width: int) -> None:
+@pytest.mark.parametrize("locomotion", [False, True])
+def test_body_trials(tmp_path: Path, width: int, locomotion: bool) -> None:
     api = pytest.importorskip("playwright.sync_api")
 
     class Runner(Body):
@@ -732,7 +733,15 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
                     applied_y=0,
                     control_rms=0.123,
                 )
-            if frame["decision"] in ("tqc-soft", "tqc-ballast", "tqc-mirror"):
+            if frame["decision"] == "tqc-load":
+                frame["estimated_payload"] = 0.124
+            if frame["decision"] in (
+                "tqc-soft",
+                "tqc-ballast",
+                "tqc-mirror",
+                "tqc-track",
+                "tqc-load",
+            ):
                 frame.update(
                     actor_sha256="tqc-weights",
                     revision="tqc-revision",
@@ -748,9 +757,10 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
         lambda m, s: Body(),
         library,
         {"Mac mini": Runner, "Testbench": Runner},
-        ["tqc", "tqc-soft", "tqc-ballast", "tqc-mirror"],
+        ["tqc", "tqc-soft", "tqc-ballast", "tqc-mirror", "tqc-track", "tqc-load"],
         body_controls=True,
         body_trials=True,
+        locomotion=locomotion,
     )
     session.reset("ant", 41)
     with server(session, 0) as http, api.sync_playwright() as pw:
@@ -781,9 +791,42 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
             assert "0.123" in page.inner_text("#details")
             assert "Y impulse" not in page.inner_text("#details")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            sprint = '#policy option[value="sprint"]'
+            track = '#policy option[value="tqc-track"]'
+            load = '#policy option[value="tqc-load"]'
+            heavier = ['#payload option[value="0.125"]', '#payload option[value="0.15"]']
+            high = '#effort option[value="0.8"]'
+            assert page.is_disabled(sprint) is not locomotion
+            assert page.is_disabled(high) is not locomotion
+            assert page.locator(track).count() == int(locomotion)
+            assert page.locator(load).count() == int(locomotion)
+            assert all(page.is_disabled(opt) for opt in heavier)
+            if locomotion:
+                assert page.is_disabled(track) and page.is_disabled(load)
+                page.select_option("#effort", "0.8")
+                page.click("#load")
+                page.wait_for_selector('#details:has-text("0.8")')
+                assert session.options["policy"] == "stride"
+                page.select_option("#policy", "sprint")
+                assert page.input_value("#effort") == "0.8"
+                assert "80%" in page.inner_text("#policyInfo")
+                page.click("#load")
+                page.wait_for_selector('#focusTitle:has-text("Ant sprint feedback")')
+                assert session.options["effort"] == 0.8
+                assert "slick ground" in page.inner_text("#context")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.select_option("#host", "Testbench")
+                assert page.is_disabled(sprint) and page.is_disabled(high)
+                assert page.input_value("#policy") == "passive"
+                assert page.input_value("#effort") == "0.3"
+                page.select_option("#host", "Mac mini")
+                page.select_option("#effort", "0.8")
             page.select_option("#environment", "humanoid")
+            assert page.is_disabled(sprint) and page.is_disabled(high)
+            assert page.input_value("#effort") == ("0.3" if locomotion else "0.6")
             assert page.is_disabled('#policy option[value="stride"]')
             assert page.input_value("#policy") == "tqc"
+            assert all(page.is_disabled(opt) is not locomotion for opt in heavier)
             page.select_option("#policy", "tqc-soft")
             page.select_option("#impulse_y", "-15")
             assert not page.is_visible("#effort")
@@ -800,6 +843,32 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
             page.click("#load")
             page.wait_for_selector('#details:has-text("Mirror recovery")')
             assert "−0.85 m/s" in page.inner_text("#context")
+            if locomotion:
+                page.select_option("#policy", "tqc-track")
+                page.click("#load")
+                page.wait_for_selector('#details:has-text("Recovery tracking")')
+                assert page.inner_text("#focusTitle") == "Humanoid feedback policy"
+                assert "step 221" in page.inner_text("#context")
+                assert session.options["impulse_y"] == -15
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert "Estimated payload" not in page.inner_text("#details")
+                page.select_option("#policy", "tqc-load")
+                page.select_option("#payload", "0.125")
+                page.click("#load")
+                page.wait_for_selector('#details:has-text("Load estimate")')
+                assert "12.5% · 0.75 kg" in page.inner_text("#details")
+                assert "Estimated payload" in page.inner_text("#details")
+                assert "12.4%" in page.inner_text("#details")
+                assert "12–15%" in page.inner_text("#context")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.select_option("#policy", "tqc-mirror")
+                page.select_option("#payload", "0.15")
+                page.click("#load")
+                page.wait_for_selector('#details:has-text("15% · 0.90 kg")')
+                assert "Estimated payload" not in page.inner_text("#details")
+                page.select_option("#environment", "ant")
+                assert page.input_value("#payload") == "0"
+                page.select_option("#environment", "humanoid")
             page.select_option("#policy", "tqc-ballast")
             page.select_option("#payload", "0.1")
             page.select_option("#bodyBackend", "python")
@@ -812,6 +881,9 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
             assert page.is_disabled('#policy option[value="tqc-soft"]')
             assert page.is_disabled('#policy option[value="tqc-ballast"]')
             assert page.is_disabled('#policy option[value="tqc-mirror"]')
+            if locomotion:
+                assert page.is_disabled(track) and page.is_disabled(load)
+                assert all(page.is_disabled(opt) for opt in heavier)
             assert all(not page.is_visible(key) for key in ("#friction", "#payload", "#impulse_y"))
             page.select_option("#host", "Mac mini")
             page.select_option("#environment", "swimmer")
@@ -825,6 +897,29 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
             assert page.inner_text("#details").count("-15 N·s") == 2
             assert "0.40" in page.inner_text("#details")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            # A recording remains inspectable even without local policy support.
+            for mode, policy, title, text in (
+                ("ant", "sprint", "Ant sprint feedback", "slick ground"),
+                ("humanoid", "tqc-track", "Humanoid feedback policy", "step 221"),
+                ("humanoid", "tqc-load", "Humanoid feedback policy", "12–15%"),
+            ):
+                opts = dict(
+                    policy=policy,
+                    backend="cpp",
+                    effort=0.8 if mode == "ant" else 0.3,
+                    friction=1,
+                    payload=0.125 if policy == "tqc-load" else 0,
+                )
+                frame = Runner(mode, 41, opts).step()
+                record = library.save(mode, 41, [frame], "fixture", opts)
+                page.goto(f"{url}#run={record['id']}&frame=0")
+                page.reload()
+                page.wait_for_selector(f'body.recorded #context:has-text("{text}")')
+                assert page.inner_text("#focusTitle") == title
+                if policy == "tqc-load":
+                    assert "12.4%" in page.inner_text("#details")
+                assert session.mode == "swimmer"
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors
             browser.close()
         finally:
