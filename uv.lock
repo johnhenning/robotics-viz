@@ -260,6 +260,11 @@ wheels = [
 ]
 
 [[package]]
+name = "robolab-methods"
+version = "0.1.0"
+source = { git = "https://github.com/johnhenning/robotics-core.git?subdirectory=methods&rev=f896371374e541a0773c1a7c9e1d1441df443a6a#f896371374e541a0773c1a7c9e1d1441df443a6a" }
+
+[[package]]
 name = "robotics-viz"
 version = "0.1.0"
 source = { editable = "." }
@@ -267,6 +272,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pyarrow" },
     { name = "rerun-sdk" },
+    { name = "robolab-methods" },
 ]
 
 [package.dev-dependencies]
@@ -284,6 +290,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.3.3,<3" },
     { name = "pyarrow", specifier = ">=22,<26" },
     { name = "rerun-sdk", specifier = "==0.33.1" },
+    { name = "robolab-methods", git = "https://github.com/johnhenning/robotics-core.git?subdirectory=methods&rev=f896371374e541a0773c1a7c9e1d1441df443a6a" },
 ]
 
 [package.metadata.requires-dev]

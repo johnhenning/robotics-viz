@@ -129,6 +129,39 @@
           ><svg><use href="#download" /></svg>JSON</a
         >
       </div>
+      <section class="card inspection" id="methodBench" aria-labelledby="benchTitle" hidden>
+        <div class="row">
+          <h2 id="benchTitle">Method benchmark</h2>
+          <span class="kicker">LOCAL CPU</span>
+        </div>
+        <p>Compare methods in a separate simulation with the same seed. Studio playback continues independently.</p>
+        <form id="benchForm" hidden>
+          <fieldset id="benchInputs">
+            <div class="benchSetup">
+              <label>Package<select id="benchPackage"></select></label>
+              <label>Seed<input id="benchSeed" type="number" value="41" min="0" max="999999" required /></label>
+              <button class="primary" id="benchSubmit">Run comparison</button>
+            </div>
+            <div id="benchChoices" role="group" aria-label="Methods"></div>
+          </fieldset>
+        </form>
+        <div class="row">
+          <span id="benchStatus" role="status"></span>
+          <button class="secondary" id="benchRetry" hidden>Retry</button>
+        </div>
+        <div id="benchResults" hidden>
+          <div class="row">
+            <strong id="benchSummary"></strong>
+            <a class="secondary" id="benchDownload" download>
+              <svg><use href="#download" /></svg>Export JSON
+            </a>
+          </div>
+          <div class="benchScroll" tabindex="0" role="region" aria-label="Method comparison">
+            <table id="benchTable" aria-labelledby="benchSummary"></table>
+          </div>
+          <p>Check completion before comparing errors or elapsed time. A dash means the method did not report that metric.</p>
+        </div>
+      </section>
       <section class="card inspection" id="inspector" aria-label="Frame inspector">
         <div class="row">
           <h2 id="focusTitle">Awaiting telemetry</h2>

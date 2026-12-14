@@ -1182,3 +1182,126 @@ body.expanded {
 #cloudInfo {
   font-variant-numeric: tabular-nums;
 }
+
+#methodBench .row {
+  flex-wrap: wrap;
+}
+#methodBench p,
+#benchStatus {
+  color: #52637c;
+  font-size: 13px;
+  margin: 6px 0 0;
+}
+#benchInputs {
+  border: none;
+  padding: 0;
+  min-width: 0;
+  margin: 14px 0 0;
+}
+.benchSetup {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(7rem, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.benchSetup label {
+  display: grid;
+  gap: 4px;
+  color: #52637c;
+  font-size: 13px;
+  min-width: 0;
+}
+.benchSetup select,
+.benchSetup input {
+  color: var(--ink);
+  font-size: 16px;
+  width: 100%;
+  min-height: 41px;
+}
+#benchChoices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+#benchChoices label {
+  display: flex;
+  align-items: flex-start;
+  border-radius: 10px;
+  padding: 11px;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+#benchChoices input {
+  margin: 2px 0;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  accent-color: var(--blue);
+}
+#benchChoices label:has(:checked) {
+  border-color: #bed2ff;
+  background: #f4f7fd;
+}
+#benchChoices small {
+  display: block;
+  font-weight: 400;
+  color: #52637c;
+  font-size: 13px;
+}
+#benchResults {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 12px;
+  font-size: 13px;
+}
+#benchSummary {
+  overflow-wrap: anywhere;
+}
+.benchScroll {
+  overflow-x: auto;
+  margin: 12px 0;
+}
+#benchTable {
+  text-align: right;
+  width: 100%;
+  border-spacing: 0;
+}
+#benchTable th,
+#benchTable td {
+  padding: 8px 12px;
+  min-width: 98px;
+  border-bottom: 1px solid var(--border);
+}
+#benchTable [scope="row"],
+#benchTable tr:first-child th:first-child {
+  position: sticky;
+  left: 0;
+  text-align: left;
+  background: white;
+  width: 28%;
+  max-width: 40vw;
+  overflow-wrap: anywhere;
+  border-right: 1px solid var(--border);
+}
+#benchTable tr:first-child th {
+  background: #f4f7fd;
+  color: #314c85;
+}
+@media (max-width: 650px) {
+  .benchSetup {
+    grid-template-columns: minmax(0, 1fr) 6.5rem;
+    gap: 8px;
+  }
+  .benchSetup button {
+    grid-column: 1 / -1;
+  }
+  #benchTable th,
+  #benchTable td {
+    padding: 8px;
+  }
+}
