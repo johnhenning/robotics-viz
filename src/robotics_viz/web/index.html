@@ -329,6 +329,7 @@
                   <option value="pulse">First joint pulse</option>
                   <option value="gait" disabled hidden>Gait · experimental</option>
                   <option value="heading" disabled hidden>Heading feedback · experimental</option>
+                  <option value="stride" disabled hidden>Stride · experimental</option>
                 </select></label
               >
               <label
@@ -338,6 +339,29 @@
                   <option value="0.6">60%</option>
                 </select></label
               >
+              <label hidden>
+                Friction<select id="friction">
+                  <option value="1">1.0 · Standard</option>
+                  <option value="0.4">0.4</option>
+                  <option value="0.7">0.7</option>
+                  <option value="1.3">1.3</option>
+                </select>
+              </label>
+              <label hidden>
+                Payload<select id="payload">
+                  <option value="0">None</option>
+                  <option value="0.02">2% of body mass</option>
+                  <option value="0.05">5% of body mass</option>
+                  <option value="0.1">10% of body mass</option>
+                </select>
+              </label>
+              <label hidden>
+                Y impulse · step 40<select id="impulse_y">
+                  <option value="0">None</option>
+                  <option value="-15">−15 N·s</option>
+                  <option value="15">+15 N·s</option>
+                </select>
+              </label>
             </div>
             <div id="workflow" hidden>
               <label>Reasoning

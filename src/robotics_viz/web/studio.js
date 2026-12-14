@@ -54,6 +54,9 @@ const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
 const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
 const localBody = () =>
   live?.body_controls && $("host").value === "Mac mini" && bodies.includes(draftMode());
+const trialPolicies = ["tqc-soft", "tqc-ballast", "tqc-mirror"];
+const trialDefaults = { friction: 1, payload: 0, impulse_y: 0 };
+const trials = () => localBody() && live?.body_trials && ["ant", "humanoid"].includes(draftMode());
 const workflow = () => live?.supervision && localCart();
 let warehouseDraft = {};
 for (const button of $("jog").querySelectorAll("button"))
@@ -78,12 +81,26 @@ function options() {
     effort: Number($("effort").value),
     policy: $("policy").value,
     ...(localBody() ? { backend: $("bodyBackend").value } : {}),
+    ...(trials() ? { friction: +$("friction").value, payload: +$("payload").value } : {}),
+    ...(trials() && draftMode() === "humanoid" ? { impulse_y: +$("impulse_y").value } : {}),
   };
 }
 const rampNote = "Experimental heading ramp. The same TQC weights receive a gradually rotated " +
   "observation over the first 200 steps to reduce sideways drift.";
 function bodyPolicyNote(policy) {
   if (policy === "tqc-ramp") return rampNote;
+  if (policy === "tqc-mirror")
+    return "Experimental recovery. When lateral velocity falls below −0.85 m/s, the policy " +
+      "swaps left and right for the rest of the run. Try a −15 N·s push and check drift.";
+  if (policy === "tqc-ballast")
+    return "Experimental TQC policy. It estimates the torso payload from observations, " +
+      "corrects the inputs and scales the actions. Try adding 2% payload first.";
+  if (policy === "tqc-soft")
+    return "Experimental TQC start. The observation rotates gradually over 100 steps. " +
+      "The first 10 steps use 80% of the usual action. Falls remain possible.";
+  if (policy === "stride")
+    return "Experimental Ant gait. Heading and sideways velocity adjust each stride. " +
+      "Try 60% effort and check lateral drift.";
   if (policy === "tqc") return "Cloud-Hanh TQC · deterministic running policy.";
   if (policy === "ppo") return "Hwihwa-Lab PPO · early training checkpoint. Falls are common.";
   if (policy === "heading")
@@ -96,6 +113,9 @@ function bodyPolicyNote(policy) {
 const policyNames = {
   tqc: "TQC · Run",
   "tqc-ramp": "TQC · Heading ramp",
+  "tqc-mirror": "TQC · Mirror recovery",
+  "tqc-soft": "TQC · Soft start",
+  "tqc-ballast": "TQC · Payload compensation",
   ppo: "PPO · Hugging Face",
 };
 function configure(state) {
@@ -119,6 +139,8 @@ function configure(state) {
   $("safety").value = state.options.safety ?? "supervised";
   const body = bodies.includes(state.mode);
   $("bodyBackend").value = body ? state.options.backend ?? "cpp" : "cpp";
+  for (const [key, initial] of Object.entries(trialDefaults))
+    $(key).value = String(state.options[key] ?? initial);
   warehouseDraft = Object.fromEntries(Object.entries(state.warehouse_methods ?? {})
     .map(([key, names]) => [key, body ? names[0] : state.options[key] ?? names[0]]));
   if (old && old !== state.target) notify("Running on " + state.target);
@@ -127,7 +149,8 @@ function draftMode() {
   if ($("environment").value !== "warehouse") return $("environment").value;
   return bodies.includes(selected) ? "crossing" : selected;
 }
-for (const id of ["host", "reasoning", "safety", "bodyBackend", ...choices]) $(id).onchange = settings;
+for (const id of ["host", "reasoning", "safety", "bodyBackend", ...choices, ...Object.keys(trialDefaults)])
+  $(id).onchange = settings;
 $("environment").onchange = () => {
   if (draftMode() === "humanoid" && live?.policies?.includes("tqc")) $("policy").value = "tqc";
   settings();
@@ -408,8 +431,13 @@ function settings() {
   gait.hidden = gait.disabled = !localBody() || humanoid;
   const heading = selector.querySelector('option[value="heading"]');
   heading.hidden = heading.disabled = !localBody() || !live?.heading_control || draftMode() !== "ant";
+  const stride = selector.querySelector('option[value="stride"]');
+  stride.hidden = stride.disabled = !trials() || humanoid;
+  for (const key of Object.keys(trialDefaults))
+    $(key).parentElement.hidden = !trials() || (key === "impulse_y" && !humanoid);
   for (const option of selector.querySelectorAll("[data-trained]"))
-    option.disabled = option.hidden = !humanoid || (option.value === "tqc-ramp" && !localBody());
+    option.disabled = option.hidden = !humanoid || (option.value === "tqc-ramp" && !localBody())
+      || (trialPolicies.includes(option.value) && !trials());
   if (selector.selectedOptions[0]?.disabled) selector.value = "passive";
   const learned = !!policyNames[selector.value];
   const label = $("policyLabel");
@@ -1301,6 +1329,19 @@ function inspectAudit(f, meta) {
   return true;
 }
 $("toolEvidence").ontoggle = paint;
+function trialDetails(f, mode) {
+  if (![f.friction, f.payload, f.payload_kg, f.control_rms].every(Number.isFinite)) return {};
+  const details = {
+    Friction: decimal(f.friction),
+    Payload: decimal(100 * f.payload, 0) + "% · " + decimal(f.payload_kg) + " kg",
+    "Effort RMS": decimal(f.control_rms, 3),
+  };
+  if (mode === "humanoid" && [f.impulse_y, f.applied_y].every(Number.isFinite)) {
+    details["Y impulse"] = f.impulse_y + " N·s";
+    details["Applied Y"] = f.applied_y + " N·s";
+  }
+  return details;
+}
 function lateralDisplacement(frame) {
   const y = frame.lateral_m;
   return Number.isFinite(y) ? { "Lateral · m": (y > 0 ? "+" : "") + decimal(y) } : {};
@@ -1450,24 +1491,28 @@ function inspectFrame(f) {
             ...(f.backend ? { "Policy backend": methodNames.get(f.backend) } : {}),
             "Forward · m": decimal(f.forward_m),
             ...lateralDisplacement(f),
+            ...trialDetails(f, meta.mode),
             Steps: f.steps,
             "Episode return": decimal(f.episode_return),
             "Inference / tick · ms": decimal(f.inference_ms),
             Revision: f.revision.slice(0, 10),
           },
           ["Forward displacement · m", (g) => g.forward_m],
-          (f.decision === "tqc-ramp" ? rampNote + " " : "") +
+          (["tqc-ramp", ...trialPolicies].includes(f.decision) ? bodyPolicyNote(f.decision) + " " : "") +
             "One observation and action per Gymnasium step. Each displayed tick includes up to two steps.",
         );
       return show(
-        f.body ? (f.decision === "heading" ? "Ant heading feedback" : "Open-loop actuation")
-          : "Planar velocity request",
+        !f.body ? "Planar velocity request"
+          : f.decision === "heading" ? "Ant heading feedback"
+          : f.decision === "stride" ? "Ant stride feedback"
+          : "Open-loop actuation",
         f.body
           ? {
               Signal: f.decision,
               ...(f.backend ? { "Policy backend": methodNames.get(f.backend) } : {}),
               ...(Number.isFinite(f.forward_m) ? { "Forward · m": decimal(f.forward_m) } : {}),
               ...lateralDisplacement(f),
+              ...trialDetails(f, meta.mode),
               ...(Number.isFinite(f.episode_return) ? { "Episode return": decimal(f.episode_return) } : {}),
               Effort: meta.options?.effort,
               Steps: f.steps,

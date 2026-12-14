@@ -678,6 +678,8 @@ def test_tqc_heading_ramp(tmp_path: Path, width: int) -> None:
             url = f"http://127.0.0.1:{http.server_port}/control"
             page.goto(url)
             page.wait_for_selector('#details:has-text("C++")')
+            assert not page.is_visible("#friction")
+            assert page.is_disabled('#policy option[value="stride"]')
             option = '#policy option[value="tqc-ramp"]'
             assert page.is_disabled(option)
             page.select_option("#environment", "humanoid")
@@ -702,6 +704,127 @@ def test_tqc_heading_ramp(tmp_path: Path, width: int) -> None:
             page.reload()
             page.wait_for_selector('body.recorded #details:has-text("Heading ramp")')
             assert "200 steps" in page.inner_text("#context")
+            assert not errors
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_body_trials(tmp_path: Path, width: int) -> None:
+    api = pytest.importorskip("playwright.sync_api")
+
+    class Runner(Body):
+        def __init__(self, mode: str, seed: int, options: Record) -> None:
+            self.opts = options
+
+        def step(self) -> Record:
+            frame = dict(
+                super().step(), decision=self.opts["policy"], backend=self.opts.get("backend")
+            )
+            if "friction" in self.opts:
+                frame.update(
+                    friction=self.opts["friction"],
+                    payload=self.opts["payload"],
+                    payload_kg=6 * self.opts["payload"],
+                    impulse_y=self.opts.get("impulse_y", 0),
+                    applied_y=0,
+                    control_rms=0.123,
+                )
+            if frame["decision"] in ("tqc-soft", "tqc-ballast", "tqc-mirror"):
+                frame.update(
+                    actor_sha256="tqc-weights",
+                    revision="tqc-revision",
+                    episode_return=41,
+                    forward_m=2,
+                    lateral_m=-0.5,
+                    inference_ms=1,
+                )
+            return frame
+
+    library = Library(tmp_path)
+    session = Session(
+        lambda m, s: Body(),
+        library,
+        {"Mac mini": Runner, "Testbench": Runner},
+        ["tqc", "tqc-soft", "tqc-ballast", "tqc-mirror"],
+        body_controls=True,
+        body_trials=True,
+    )
+    session.reset("ant", 41)
+    with server(session, 0) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            url = f"http://127.0.0.1:{http.server_port}/control"
+            page.goto(url)
+            page.wait_for_selector('#details:has-text("C++")')
+            assert page.input_value("#friction") == "1"
+            assert page.input_value("#payload") == "0"
+            assert not page.is_visible("#impulse_y")
+            page.select_option("#policy", "stride")
+            assert "60%" in page.inner_text("#policyInfo")
+            assert page.input_value("#effort") == "0.3"
+            page.select_option("#effort", "0.6")
+            page.select_option("#friction", "0.4")
+            page.select_option("#payload", "0.02")
+            page.click("#load")
+            page.wait_for_selector('#focusTitle:has-text("Ant stride feedback")')
+            assert session.options["effort"] == 0.6 and "impulse_y" not in session.options
+            assert "2% · 0.12 kg" in page.inner_text("#details")
+            assert "0.123" in page.inner_text("#details")
+            assert "Y impulse" not in page.inner_text("#details")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.select_option("#environment", "humanoid")
+            assert page.is_disabled('#policy option[value="stride"]')
+            assert page.input_value("#policy") == "tqc"
+            page.select_option("#policy", "tqc-soft")
+            page.select_option("#impulse_y", "-15")
+            assert not page.is_visible("#effort")
+            page.click("#load")
+            page.wait_for_selector('#details:has-text("Soft start"):has-text("-15 N·s")')
+            assert session.options["impulse_y"] == -15
+            assert "100 steps" in page.inner_text("#context")
+            assert "0 N·s" in page.inner_text("#details")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            first = session.frames[0]
+            pulse = dict(first, t=0.6, steps=40, tick=20, applied_y=-15)
+            saved = library.save("humanoid", 41, [first, pulse], "fixture", session.options)
+            page.select_option("#policy", "tqc-mirror")
+            page.click("#load")
+            page.wait_for_selector('#details:has-text("Mirror recovery")')
+            assert "−0.85 m/s" in page.inner_text("#context")
+            page.select_option("#policy", "tqc-ballast")
+            page.select_option("#payload", "0.1")
+            page.select_option("#bodyBackend", "python")
+            page.click("#load")
+            page.wait_for_selector('#details:has-text("Payload compensation"):has-text("Python")')
+            assert "10% · 0.60 kg" in page.inner_text("#details")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.select_option("#host", "Testbench")
+            assert page.input_value("#policy") == "passive"
+            assert page.is_disabled('#policy option[value="tqc-soft"]')
+            assert page.is_disabled('#policy option[value="tqc-ballast"]')
+            assert page.is_disabled('#policy option[value="tqc-mirror"]')
+            assert all(not page.is_visible(key) for key in ("#friction", "#payload", "#impulse_y"))
+            page.select_option("#host", "Mac mini")
+            page.select_option("#environment", "swimmer")
+            assert not page.is_visible("#friction")
+            page.click("#load")
+            page.wait_for_selector('#focusTitle:has-text("Open-loop")')
+            assert "friction" not in session.options
+            page.goto(f"{url}#run={saved['id']}&frame=1")
+            page.reload()
+            page.wait_for_selector('body.recorded #details:has-text("Soft start")')
+            assert page.inner_text("#details").count("-15 N·s") == 2
+            assert "0.40" in page.inner_text("#details")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors
             browser.close()
         finally:
