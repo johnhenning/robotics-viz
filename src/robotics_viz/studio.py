@@ -109,6 +109,8 @@ EXPERIMENT = dict(
 )
 DEFAULTS = dict(**EXPERIMENT, goal=0.0, cap=1.05, policy="passive", effort=0.3)
 TRIAL_POLICIES = ("tqc-soft", "tqc-ballast", "tqc-mirror")
+LOCOMOTION_POLICIES = ("tqc-track", "tqc-load")
+HUMANOID_PAYLOADS = (0.125, 0.15)
 TRIAL_SETTINGS = {
     "friction": (1.0, 0.4, 0.7, 1.3),
     "payload": (0.0, 0.02, 0.05, 0.1),
@@ -123,7 +125,10 @@ def _check_frame(frame: Record, options: Record) -> None:
             raise RuntimeError("Worker did not confirm body controls")
     if "friction" in options:
         impulse = options.get("impulse_y", 0)
-        for key in (*TRIAL_SETTINGS, "payload_kg", "control_rms", "applied_y"):
+        measurements = [*TRIAL_SETTINGS, "payload_kg", "control_rms", "applied_y"]
+        if frame.get("estimated_payload") is not None:
+            measurements.append("estimated_payload")
+        for key in measurements:
             value = frame.get(key)
             if (
                 isinstance(value, bool)
@@ -158,6 +163,7 @@ class Session:
         body_controls: bool = False,
         heading_control: bool = False,
         body_trials: bool = False,
+        locomotion: bool = False,
         warehouse_methods: MethodOptions | None = None,
     ) -> None:
         if warehouse_methods and not supervision:
@@ -171,6 +177,9 @@ class Session:
             raise ValueError("Heading control requires body controls")
         if body_trials and not body_controls:
             raise ValueError("Body trials require body controls")
+        if locomotion and not body_trials:
+            raise ValueError("Locomotion requires body trials")
+        self.locomotion = locomotion
         self.body_trials = body_trials
         self.heading_control = heading_control
         self.body_controls = body_controls
@@ -179,7 +188,8 @@ class Session:
         if body_controls and "tqc" in self.policies and "tqc-ramp" in (policies or []):
             self.policies.append("tqc-ramp")
         if body_trials and "tqc" in self.policies:
-            self.policies.extend(name for name in TRIAL_POLICIES if name in (policies or []))
+            variants = TRIAL_POLICIES + LOCOMOTION_POLICIES if locomotion else TRIAL_POLICIES
+            self.policies.extend(name for name in variants if name in (policies or []))
         self._accepts_options = bool(targets)
         self.targets: dict[str, Target] = targets or {
             "Mac mini": lambda mode, seed, opts: factory(mode, seed)
@@ -209,16 +219,18 @@ class Session:
         local = self.supervision and host == "Mac mini" and mode in MODES
         body = self.body_controls and host == "Mac mini" and mode in BODIES
         trials = body and self.body_trials and mode in ("ant", "humanoid")
+        sprint = trials and self.locomotion and mode == "ant"
+        heavier_load = trials and self.locomotion and mode == "humanoid"
         fields = {"friction", "payload"} if trials else set()
         if trials and mode == "humanoid":
             fields.add("impulse_y")
         allowed = ["passive", "wave", "pulse"]
         if mode == "humanoid":
-            allowed.extend(
-                p for p in self.policies if body or p not in ("tqc-ramp", *TRIAL_POLICIES)
-            )
+            allowed.extend(p for p in self.policies if body or p in ("tqc", "ppo"))
         if trials and mode == "ant":
             allowed.append("stride")
+        if sprint:
+            allowed.append("sprint")
         if body and mode in ("ant", "swimmer"):
             allowed.append("gait")
         if body and mode == "ant" and self.heading_control:
@@ -237,6 +249,10 @@ class Session:
                 opts.update(EXPERIMENT)
             if opts["policy"] not in allowed:
                 opts["policy"] = "passive"
+            if not sprint and opts["effort"] == 0.8:
+                opts["effort"] = DEFAULTS["effort"]
+            if not heavier_load and opts.get("payload") in HUMANOID_PAYLOADS:
+                opts["payload"] = TRIAL_SETTINGS["payload"][0]
         methods = self.warehouse_methods if local else {}
         if (
             not isinstance(host, str)
@@ -254,6 +270,8 @@ class Session:
         opts = {**EXPERIMENT, **opts}
         for key in fields:
             values = TRIAL_SETTINGS[key]
+            if key == "payload" and heavier_load:
+                values += HUMANOID_PAYLOADS
             value = opts.setdefault(key, values[0])
             if type(value) not in (int, float) or value not in values:
                 raise ValueError("Invalid trial setting")
@@ -291,7 +309,7 @@ class Session:
             ("delay", (0, 1, 3)),
             ("goal", (-1.4, 0.0, 1.4)),
             ("cap", (0.65, 1.05, 1.45)),
-            ("effort", (0.1, 0.3, 0.6)),
+            ("effort", (0.1, 0.3, 0.6, 0.8) if sprint else (0.1, 0.3, 0.6)),
         ):
             if type(opts[key]) not in (int, float) or opts[key] not in values:
                 raise ValueError("Invalid scenario setting")
@@ -360,6 +378,7 @@ class Session:
                 body_controls=self.body_controls,
                 heading_control=self.heading_control,
                 body_trials=self.body_trials,
+                locomotion=self.locomotion,
                 warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
                 options=self.options,
@@ -702,6 +721,7 @@ def serve(
     body_controls: bool = False,
     heading_control: bool = False,
     body_trials: bool = False,
+    locomotion: bool = False,
     warehouse_methods: MethodOptions | None = None,
 ) -> None:
     session = Session(
@@ -713,6 +733,7 @@ def serve(
         body_controls=body_controls,
         heading_control=heading_control,
         body_trials=body_trials,
+        locomotion=locomotion,
         warehouse_methods=warehouse_methods,
     )
     with server(

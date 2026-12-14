@@ -133,6 +133,12 @@ The worker must report `friction`, `payload`, `payload_kg`, `control_rms`,
 `impulse_y` and `applied_y` on each trial frame. Both impulse fields are zero
 for Ant. Trial settings stay hidden on remote hosts and older installations.
 
+With body trials enabled, set `locomotion=True` for a Mac mini worker supporting
+the experimental **Sprint** gait. This unlocks an 80% effort setting for all
+local Ant policies. Choose the same effort, surface, payload and seed when
+comparing **Sprint** against **Stride**. Sprint can be slower on slick ground.
+Switching to another body or host resets an 80% selection to the default 30%.
+
 The optional `previews` directory contains trusted pairs of `<key>.json`
 and `<key>.mp4`. Use lower-case letters, numbers and hyphens for keys. The
 manifest contains key, title, sensors, count and fps. The server indexes them
@@ -181,11 +187,26 @@ weights. Compare signed lateral displacement, forward travel and falls
 against **TQC · Run** at the same seed. The original TQC remains the default.
 
 With body trials enabled, advertise `tqc-soft`, `tqc-mirror` or `tqc-ballast` alongside
-`tqc` to expose two experimental variants. **TQC · Soft start** blends the
+`tqc` to expose experimental variants. **TQC · Soft start** blends the
 heading correction over 100 steps and reduces actions to 80% for the first
 10 steps. **TQC · Payload compensation** estimates added torso mass from the
 observation, adjusts inputs and scales actions. Compare against the original
 TQC using identical conditions. All variants use the same verified weights.
+
+**TQC · Mirror recovery** swaps the left and right sides of the policy when
+measured lateral velocity drops below −0.85 m/s. With `locomotion=True`, add
+`tqc-track` alongside `tqc` to offer **TQC · Recovery tracking**. It uses the
+same recovery strategy and begins correcting estimated lateral drift at step
+221. Compare both runs after a step-40 push. Check forward travel and whether
+the robot finishes alongside the final lateral displacement.
+
+The same locomotion setting enables 12.5% and 15% payloads for all local
+Humanoid policies. Advertise `tqc-load` alongside `tqc` for experimental
+**TQC · Load estimate**. It estimates centered ballast from position and
+velocity during the first motion. Compare **Estimated payload** with
+**Payload** in Control. The estimate appears when the worker reports a
+finite `estimated_payload` fraction. Use this variant for loads around
+12–15% of body mass. Use **TQC · Run** for the unloaded baseline.
 
 ### Registered depth playback
 

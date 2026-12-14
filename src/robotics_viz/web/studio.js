@@ -54,7 +54,8 @@ const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
 const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
 const localBody = () =>
   live?.body_controls && $("host").value === "Mac mini" && bodies.includes(draftMode());
-const trialPolicies = ["tqc-soft", "tqc-ballast", "tqc-mirror"];
+const locomotionPolicies = ["tqc-track", "tqc-load"];
+const trialPolicies = ["tqc-soft", "tqc-ballast", "tqc-mirror", ...locomotionPolicies];
 const trialDefaults = { friction: 1, payload: 0, impulse_y: 0 };
 const trials = () => localBody() && live?.body_trials && ["ant", "humanoid"].includes(draftMode());
 const workflow = () => live?.supervision && localCart();
@@ -89,6 +90,12 @@ const rampNote = "Experimental heading ramp. The same TQC weights receive a grad
   "observation over the first 200 steps to reduce sideways drift.";
 function bodyPolicyNote(policy) {
   if (policy === "tqc-ramp") return rampNote;
+  if (policy === "tqc-track")
+    return "Experimental mirror recovery. Starting at step 221, the policy uses estimated " +
+      "lateral motion to steer back toward the starting line. Falls remain possible.";
+  if (policy === "tqc-load")
+    return "Experimental estimate of centered ballast from position and velocity during " +
+      "the first motion. Tested with 12–15% payloads. Use TQC · Run for unloaded trials.";
   if (policy === "tqc-mirror")
     return "Experimental recovery. When lateral velocity falls below −0.85 m/s, the policy " +
       "swaps left and right for the rest of the run. Try a −15 N·s push and check drift.";
@@ -101,6 +108,9 @@ function bodyPolicyNote(policy) {
   if (policy === "stride")
     return "Experimental Ant gait. Heading and sideways velocity adjust each stride. " +
       "Try 60% effort and check lateral drift.";
+  if (policy === "sprint")
+    return "Experimental Ant gait. Try 80% effort and compare with Stride at the same setting. " +
+      "Sprint can be slower on slick ground.";
   if (policy === "tqc") return "Cloud-Hanh TQC · deterministic running policy.";
   if (policy === "ppo") return "Hwihwa-Lab PPO · early training checkpoint. Falls are common.";
   if (policy === "heading")
@@ -114,6 +124,8 @@ const policyNames = {
   tqc: "TQC · Run",
   "tqc-ramp": "TQC · Heading ramp",
   "tqc-mirror": "TQC · Mirror recovery",
+  "tqc-track": "TQC · Recovery tracking",
+  "tqc-load": "TQC · Load estimate",
   "tqc-soft": "TQC · Soft start",
   "tqc-ballast": "TQC · Payload compensation",
   ppo: "PPO · Hugging Face",
@@ -433,11 +445,21 @@ function settings() {
   heading.hidden = heading.disabled = !localBody() || !live?.heading_control || draftMode() !== "ant";
   const stride = selector.querySelector('option[value="stride"]');
   stride.hidden = stride.disabled = !trials() || humanoid;
+  const sprint = selector.querySelector('option[value="sprint"]');
+  const highEffort = $("effort").querySelector('option[value="0.8"]');
+  sprint.hidden = sprint.disabled = stride.disabled || !live?.locomotion;
+  highEffort.hidden = highEffort.disabled = sprint.disabled;
+  if (highEffort.disabled && highEffort.selected) $("effort").value = "0.3";
+  for (const option of $("payload").querySelectorAll("[data-heavy]")) {
+    option.hidden = option.disabled = !humanoid || !trials() || !live?.locomotion;
+    if (option.disabled && option.selected) $("payload").value = "0";
+  }
   for (const key of Object.keys(trialDefaults))
     $(key).parentElement.hidden = !trials() || (key === "impulse_y" && !humanoid);
   for (const option of selector.querySelectorAll("[data-trained]"))
     option.disabled = option.hidden = !humanoid || (option.value === "tqc-ramp" && !localBody())
-      || (trialPolicies.includes(option.value) && !trials());
+      || (trialPolicies.includes(option.value) && !trials())
+      || (locomotionPolicies.includes(option.value) && !live?.locomotion);
   if (selector.selectedOptions[0]?.disabled) selector.value = "passive";
   const learned = !!policyNames[selector.value];
   const label = $("policyLabel");
@@ -1333,9 +1355,11 @@ function trialDetails(f, mode) {
   if (![f.friction, f.payload, f.payload_kg, f.control_rms].every(Number.isFinite)) return {};
   const details = {
     Friction: decimal(f.friction),
-    Payload: decimal(100 * f.payload, 0) + "% · " + decimal(f.payload_kg) + " kg",
+    Payload: Number(decimal(100 * f.payload, 1)) + "% · " + decimal(f.payload_kg) + " kg",
     "Effort RMS": decimal(f.control_rms, 3),
   };
+  if (mode === "humanoid" && Number.isFinite(f.estimated_payload))
+    details["Estimated payload"] = decimal(100 * f.estimated_payload, 1) + "%";
   if (mode === "humanoid" && [f.impulse_y, f.applied_y].every(Number.isFinite)) {
     details["Y impulse"] = f.impulse_y + " N·s";
     details["Applied Y"] = f.applied_y + " N·s";
@@ -1505,6 +1529,7 @@ function inspectFrame(f) {
         !f.body ? "Planar velocity request"
           : f.decision === "heading" ? "Ant heading feedback"
           : f.decision === "stride" ? "Ant stride feedback"
+          : f.decision === "sprint" ? "Ant sprint feedback"
           : "Open-loop actuation",
         f.body
           ? {

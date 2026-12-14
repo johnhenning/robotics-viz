@@ -724,3 +724,111 @@ def test_body_trials_validate_scope_and_measurements(tmp_path: Path) -> None:
     assert session.options == dict(DEFAULTS, backend="python", friction=1, payload=0, impulse_y=0)
     session.reset("humanoid", 42, "Testbench")
     assert session.options == DEFAULTS
+
+
+def test_local_locomotion_requires_supported_worker(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    estimate: float | None = None
+
+    class Worker(Fixture):
+        def __init__(self, mode: str, seed: int, options: Record) -> None:
+            super().__init__(mode, seed)
+            self.opts = options
+
+        def step(self) -> Record:
+            return dict(
+                super().step(),
+                backend=self.opts.get("backend"),
+                decision=self.opts["policy"],
+                actor_sha256="verified",
+                steps=0,
+                friction=1,
+                payload=self.opts.get("payload", 0),
+                payload_kg=6 * self.opts.get("payload", 0),
+                estimated_payload=estimate,
+                impulse_y=self.opts.get("impulse_y", 0),
+                applied_y=0,
+                control_rms=0,
+            )
+
+    library = Library(tmp_path)
+    targets: dict[str, Target] = {"Mac mini": Worker, "Testbench": Worker}
+    sprint = dict(DEFAULTS, policy="sprint")
+    track = dict(DEFAULTS, policy="tqc-track")
+    load = dict(DEFAULTS, policy="tqc-load")
+    names = ["tqc", "tqc-track", "tqc-load"]
+    with pytest.raises(ValueError, match="requires body trials"):
+        Session(Fixture, library, targets, body_controls=True, locomotion=True)
+
+    def session(actors: list[str], enabled: bool) -> Session:
+        return Session(
+            Fixture,
+            library,
+            targets,
+            actors,
+            body_controls=True,
+            body_trials=True,
+            locomotion=enabled,
+        )
+
+    old = session(names, False)
+    assert not old.state()["locomotion"]
+    for options in (sprint, dict(DEFAULTS, effort=0.8)):
+        with pytest.raises(ValueError):
+            old.reset("ant", 41, options=options)
+    for payload in (0.125, 0.15):
+        with pytest.raises(ValueError):
+            old.reset("humanoid", 41, options=dict(DEFAULTS, payload=payload))
+    for unsupported in (old, session(["tqc"], True), session(names[1:], True)):
+        for option in (track, load):
+            assert option["policy"] not in unsupported.state()["policies"]
+            with pytest.raises(ValueError):
+                unsupported.reset("humanoid", 41, options=option)
+    assert session(["tqc", "tqc-load"], True).policies == ["tqc", "tqc-load"]
+
+    live = session(names, True)
+    assert live.state()["locomotion"] and live.state()["policies"] == names
+    for policy in ("passive", "stride", "sprint"):
+        for effort in (0.1, 0.3, 0.6, 0.8):
+            live.reset("ant", 41, options=dict(DEFAULTS, policy=policy, effort=effort))
+            assert live.options["effort"] == effort and live.frames[0]["decision"] == policy
+    generation = live.generation
+    for mode, host, opts in (
+        ("ant", "Testbench", sprint),
+        ("ant", "Testbench", dict(DEFAULTS, effort=0.8)),
+        ("ant", "Mac mini", track),
+        ("ant", "Mac mini", load),
+        ("ant", "Mac mini", dict(sprint, payload=0.125)),
+        ("ant", "Mac mini", dict(DEFAULTS, payload=0.15)),
+        ("ant", "Mac mini", dict(sprint, effort=1)),
+        ("humanoid", "Testbench", track),
+        ("humanoid", "Testbench", load),
+        ("humanoid", "Mac mini", dict(load, payload=0.14)),
+        ("humanoid", "Mac mini", sprint),
+        ("humanoid", "Mac mini", dict(track, effort=0.8)),
+        ("swimmer", "Mac mini", dict(DEFAULTS, effort=0.8)),
+        ("crossing", "Mac mini", dict(DEFAULTS, effort=0.8)),
+    ):
+        with pytest.raises(ValueError):
+            live.reset(mode, 41, host, opts)
+        assert live.generation == generation
+    live.reset("humanoid", 41)
+    assert live.options["policy"] == "passive" and live.options["effort"] == DEFAULTS["effort"]
+    live.reset("humanoid", 42, options=dict(track, backend="python", impulse_y=-15))
+    assert live.frames[0]["decision"] == "tqc-track" and live.frames[0]["backend"] == "python"
+    live.reset("humanoid", 43, "Testbench")
+    assert live.options == DEFAULTS
+    for policy in ("passive", *names):
+        for payload in (0.125, 0.15):
+            live.reset("humanoid", 44, "Mac mini", dict(DEFAULTS, policy=policy, payload=payload))
+            assert live.options["payload"] == payload
+    estimate = 0.148
+    live.advance()
+    assert live.frames[-1]["estimated_payload"] == estimate
+    estimate = float("nan")
+    with pytest.raises(RuntimeError, match="trial measurements"):
+        live.advance()
+    estimate = None
+    live.reset("ant", 45)
+    assert live.options["payload"] == 0 and live.options["policy"] == "passive"
