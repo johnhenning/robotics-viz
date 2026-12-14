@@ -40,7 +40,7 @@ let catalog = [],
   rate = 1,
   startTime,
   requestId = 0;
-let selected, appliedGeneration;
+let selected, appliedGeneration, experiment = "";
 function notify(message) {
   clearTimeout(toastTimer);
   $("notice").textContent = message;
@@ -181,6 +181,13 @@ function configure(state) {
     if (state.environments.includes(id) && (id !== "random" || state.road_sensors === true))
       $("environment").add(new Option(modes[id][0], id));
   $("environment").value = warehouse(state.mode) ? "warehouse" : state.mode;
+  if (experiment && experiment !== "vla") {
+    const selector = $("environment");
+    for (const option of [...selector.options])
+      if (experimentType(option.value) !== experiment) option.remove();
+    if (selector.length && selector.selectedIndex < 0) selector.selectedIndex = 0;
+    if (driving(draftMode()) || draftMode() === "grasp") $("host").value = "Mac mini";
+  }
   $("graspPolicy").options[1].disabled = !state.learned;
   $("graspPolicy").value = state.mode === "grasp" ? state.options.policy : "visual";
   $("profile").value = state.options.profile ?? "normal";
@@ -197,6 +204,8 @@ function configure(state) {
     $(key).value = String(state.options[key] ?? initial);
   warehouseDraft = Object.fromEntries(Object.entries(state.warehouse_methods ?? {})
     .map(([key, names]) => [key, body ? names[0] : state.options[key] ?? names[0]]));
+  if (experiment === "locomotion" && !body && draftMode() === "humanoid" &&
+      state.policies?.includes("tqc")) $("policy").value = "tqc";
   if (old && old !== state.target) notify("Running on " + state.target);
 }
 function draftMode() {
@@ -650,7 +659,7 @@ function settings() {
     !live ||
     pending ||
     !connected ||
-    !$("seed").checkValidity() ||
+    !$("environment").value || !$("seed").checkValidity() ||
     (draftMode() === live.mode &&
       $("seed").valueAsNumber === live.seed &&
       $("host").value === live.target &&
@@ -677,9 +686,30 @@ function paint() {
   $("jog").disabled =
     disabled || running || ended || !!fault || body || !!road || !!grasp || !!replay ||
     live.executing || live.target !== "Mac mini";
+  $("title").textContent = experiment ? experiments[experiment][0] : pages[page];
+  const setup = !!experiment && experiment !== "vla" && experimentType(mode) !== experiment;
+  $("studio").classList.toggle("setupOnly", setup);
+  const note = $("experimentNote");
+  if (experiment === "vla") {
+    $("subtitle").textContent = "INDEPENDENT SIMULATION  /  20 HZ";
+    note.hidden = !!live?.vla;
+    note.textContent = "No LIBERO worker configured on this Studio server.";
+    paintVla();
+    return;
+  }
+  note.hidden = !setup;
+  if (setup) {
+    $("subtitle").textContent = "EXPERIMENT SETUP";
+    const available = !!$("environment").length;
+    $("studio").classList.toggle("unavailable", !available);
+    note.textContent = available
+      ? experiments[experiment][1] + " Choose Load to replace the shared " + modes[mode][0] + " run."
+      : "This experiment is unavailable on this Studio server.";
+    paintVla();
+    return;
+  }
   paintMission(frame);
   inspectFrame(frame);
-  $("title").textContent = pages[page];
   setupTelemetry(body, road, grasp);
   $("timing").textContent = grasp ? "30 Hz · SCARA · MuJoCo contacts" : road ? "30 Hz · Synthetic traffic · Kinematic bicycle" : body
     ? "Gymnasium · " + (frame.dt * 1000).toFixed(1) + " ms / tick"
@@ -965,7 +995,7 @@ $("filter").onchange = () => {
     openRun(catalog.find((r) => r.source === source).id);
 };
 $("library").onclick = async () => {
-  if (page === "datasets") navigate("simulation");
+  if (page === "datasets" || experiment) navigate("simulation");
   const request = ++requestId;
   try {
     await refresh();
@@ -978,7 +1008,7 @@ $("library").onclick = async () => {
   }
 };
 $("live").onclick = () => {
-  if (page === "datasets") navigate("simulation");
+  if (page === "datasets" || experiment) navigate("simulation");
   changeView();
 };
 for (const id of ["iso", "flat"])
@@ -1278,14 +1308,58 @@ let page,
   observed = [],
   comparison = null;
 
-function navigate(key, push = true) {
+const experiments = {
+  warehouse: ["Warehouse", "Plan around moving agents and changes to the map.", "M3 20V8l9-5 9 5v12H3M7 20V10h10v10M7 14h10"],
+  driving: ["Driving", "Test camera and LiDAR fusion in traffic.", "M4 20v-7l3-8h10l3 8v7M4 17h16M4 11h16M7 14h1m8 0h1"],
+  locomotion: ["Locomotion", "Compare movement policies, disturbances and loads.", "M10 5a2 2 0 1 1 4 0 2 2 0 1 1-4 0M4 13l6-4 4 1 6 4M12 10v5l-6 5m6-5 6 5"],
+  grasping: ["Tabletop grasping", "Sort blocks with the simulated SCARA arm.", "M3 21h10M6 21v-9l5-7 8 5v4m-3 3v-3h6v3M4 12h4"],
+  vla: ["VLA policies", "Run language-conditioned policies on a simulated Panda.", "M3 5h18v12H3zM8 21h8m-4-4v4M9 11a3 3 0 1 0 6 0 3 3 0 1 0-6 0"],
+};
+function experimentType(mode) {
+  return driving(mode) ? "driving" : bodies.includes(mode) ? "locomotion" :
+    mode === "grasp" ? "grasping" : "warehouse";
+}
+for (const [id, [name, description, path]] of Object.entries(experiments)) {
+  const link = document.createElement("a");
+  link.dataset.experiment = id;
+  link.href = base + "/simulation/" + id;
+  link.title = description;
+  link.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + path + '"/></svg>';
+  link.append(name);
+  link.onclick = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    navigate("simulation", true, id);
+  };
+  $("experimentNav").append(link);
+}
+
+function navigate(key, push = true, type = "") {
   if (!Object.hasOwn(pages, key)) key = "";
-  if (push && key !== page) {
+  if (!Object.hasOwn(experiments, type) || key !== "simulation") type = "";
+  if (push && (key !== page || type !== experiment)) {
     pinCursor();
-    history.pushState(null, "", base + "/" + key + cursorHash());
+    const suffix = type ? "/" + type : cursorHash();
+    history.pushState(null, "", base + "/" + key + suffix);
   }
+  const changed = type !== experiment;
+  experiment = type;
   page = key;
-  document.title = pages[key] + " · RoboLab";
+  if (experiment && replay) changeView();
+  if (changed && experiment) invalidateMission();
+  $("experimentNav").hidden = key !== "simulation" && key !== "";
+  for (const link of $("experimentNav").children) {
+    if (link.dataset.experiment === type) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  $("studio").classList.toggle("vlaOnly", type === "vla");
+  $("studio").classList.toggle("experiment", !!type);
+  if (changed && live) {
+    configure(live);
+    selected = live.mode;
+    settings();
+  }
+  document.title = (type ? experiments[type][0] : pages[key]) + " · RoboLab";
   $("workspace").value = key;
   $("title").textContent = pages[key];
   for (const a of $("pages").children) {
@@ -1309,8 +1383,9 @@ function locate() {
   // History entries without a cursor select live mode, even during a pending load.
   requestId++;
   const hash = location.hash.match(/^#run=([a-f0-9]{24})&frame=([0-9]{1,3})$/);
-  navigate(location.pathname.slice(base.length).replace(/^\/+|\/+$/g, ""), false);
-  if (!hash) {
+  const [key, type] = location.pathname.slice(base.length).replace(/^\/+|\/+$/g, "").split("/");
+  navigate(key, false, location.hash === "#vla" ? "vla" : type);
+  if (!hash || experiment) {
     if (replay) changeView();
   } else {
     if (replay?.meta.id === hash[1]) seek(Math.min(Number(hash[2]), replay.frames.length - 1));
@@ -1333,6 +1408,9 @@ for (const [key, name] of Object.entries(pages)) {
 $("workspace").onchange = (e) => navigate(e.target.value);
 $("datasets").onclick = () => navigate("datasets");
 window.addEventListener("popstate", locate);
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#vla") locate();
+});
 
 const decimal = (value, places = 2) => (Number.isFinite(value) ? value.toFixed(places) : "—");
 const vector = (v) => (v ? v.map((x) => decimal(x)).join(", ") : "—");

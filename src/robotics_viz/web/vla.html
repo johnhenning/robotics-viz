@@ -7,8 +7,8 @@
       </svg>
     </span>
     <span class="vlaHeading">
-      <strong>SmolVLA · Franka Panda</strong>
-      <small>LeRobot · LIBERO Spatial · Simulation only</small>
+      <strong>Franka Panda · LIBERO Spatial</strong>
+      <small>Vision, language and action · Simulation only</small>
     </span>
     <span id="vlaBadge" hidden></span>
     <span class="vlaToggle">
@@ -18,6 +18,11 @@
   </summary>
   <div class="vlaBody">
     <form id="vlaForm">
+      <div class="vlaSetup vlaModels">
+        <label>Model<select id="vlaModel" disabled></select></label>
+        <label>Run on<select id="vlaHost" disabled></select></label>
+      </div>
+      <p id="vlaModelInfo"></p>
       <div class="vlaSetup">
         <label>Scene<select id="vlaTask"></select></label>
         <label>Seed<input id="vlaSeed" type="number" value="41" min="0" max="999999" step="1" required /></label>
@@ -27,21 +32,22 @@
         <button type="button" id="vlaExample">Use example</button>
       </div>
       <textarea id="vlaText" rows="3" required maxlength="180" aria-describedby="vlaHelp" spellcheck="false"></textarea>
-      <p id="vlaHelp">SmolVLA receives your text directly. LIBERO scores the selected scene’s fixed goal, even with a custom instruction.<span id="vlaGoal"></span></p>
+      <p id="vlaHelp">The policy receives your text directly. LIBERO scores the selected scene’s fixed goal, even with a custom instruction.<span id="vlaGoal"></span></p>
       <div class="vlaButtons">
         <button class="primary" id="vlaStart" disabled>Start run</button>
         <button type="button" class="secondary" id="vlaPause" disabled>Pause</button>
         <button type="button" class="secondary" id="vlaCancel" disabled>Cancel</button>
       </div>
       <button type="button" id="vlaExport" class="secondary" hidden>Download run · JSON</button>
-      <p class="vlaFoot">This lab runs independently of the Studio player. Starting a run replaces the latest trace.</p>
+      <p class="vlaFoot">This run has its own timeline. Starting a run replaces the latest trace.</p>
     </form>
-    <section class="vlaPlayer" aria-label="Latest SmolVLA run">
+    <section class="vlaPlayer" aria-label="Latest VLA run">
       <div class="vlaLine">
         <strong id="vlaStatus" role="status">Checking the latest run…</strong>
         <span id="vlaProgress"></span>
       </div>
       <progress id="vlaProgressBar" aria-label="Simulation steps" max="1" value="0"></progress>
+      <p id="vlaIdentity" hidden></p>
       <p id="vlaReason"></p>
       <p id="vlaError" role="alert" hidden></p>
       <div class="vlaData" hidden>
@@ -50,14 +56,14 @@
           <figure><img id="vlaWrist" alt="Simulated wrist camera" /><figcaption>Wrist</figcaption></figure>
         </div>
         <div class="vlaTrace">
-          <div class="vlaLine"><strong>Action trace</strong><span>−1 to +1</span></div>
+          <div class="vlaLine"><strong>Action trace</strong><span id="vlaUnits">−1 to +1</span></div>
           <div id="vlaChannels"></div>
           <small>Commands · +1 closes the gripper</small>
         </div>
       </div>
       <div class="vlaScrub" hidden>
         <output id="vlaTime" for="vlaSeek"></output>
-        <input type="range" id="vlaSeek" aria-label="Inspect SmolVLA frame" min="0" max="0" value="0" />
+        <input type="range" id="vlaSeek" aria-label="Inspect VLA frame" min="0" max="0" value="0" />
         <button id="vlaLatest" type="button">Latest</button>
       </div>
       <p id="vlaPose" hidden></p>
