@@ -1437,3 +1437,123 @@ body.expanded {
     font-size: 16px;
   }
 }
+
+#liveMethods {
+  border-left: 4px solid #0b8479;
+}
+#liveMethods .kicker {
+  color: #126b62;
+}
+.liveSetup,
+#methodFields,
+#methodBench > summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+#methodFields {
+  margin-left: auto;
+}
+#methodFields label {
+  display: grid;
+  gap: 4px;
+  color: #52637c;
+  font-size: 12px;
+  min-width: 0;
+}
+#methodFields select {
+  color: var(--ink);
+  font-size: 14px;
+  max-width: 100%;
+  min-width: 0;
+}
+#currentMethods {
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+#draftNotice {
+  margin: 8px 0 0;
+  color: #52637c;
+  font-size: 13px;
+}
+#methodBench {
+  padding-block: 0;
+}
+#methodBench[open] {
+  padding-bottom: 14px;
+}
+#methodBench > summary {
+  cursor: pointer;
+  padding-block: 12px;
+  font-weight: 600;
+  min-height: 48px;
+}
+#methodBench > summary::-webkit-details-marker {
+  display: none;
+}
+#benchTitle {
+  flex: 1;
+}
+#methodBench > summary::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-bottom: 2px solid var(--blue);
+  border-right: 2px solid var(--blue);
+  transform: rotate(45deg);
+  margin: 0 4px 4px;
+  flex: none;
+}
+#methodBench[open] > summary::after {
+  transform: rotate(225deg);
+  margin: 4px 4px 0;
+}
+#modelDecision {
+  border-top: 1px solid #c6e1dc;
+  margin-top: 8px;
+  padding-top: 8px;
+}
+#modelDecision dl {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#modelDecision small {
+  color: #456461;
+}
+@media (max-width: 940px) {
+  .liveSetup {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+  .liveSetup > div:first-child {
+    grid-column: 1 / -1;
+  }
+  #methodFields {
+    margin-left: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+    gap: 8px;
+  }
+  #applyMethods {
+    align-self: end;
+  }
+}
+@media (max-width: 650px) {
+  .liveSetup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #methodFields select {
+    font-size: 16px;
+  }
+  #methodBench > summary {
+    gap: 8px;
+    font-size: 14px;
+  }
+  #methodBench .kicker {
+    max-width: 90px;
+    font-size: 10px;
+    letter-spacing: 1px;
+  }
+}

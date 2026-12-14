@@ -53,11 +53,14 @@ const defaults = {
 const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
 const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
 const workflow = () => live?.supervision && localCart();
+let warehouseDraft = {};
 for (const button of $("jog").querySelectorAll("button"))
   button.onclick = () => control("intervene", { command: button.dataset.act });
 function options() {
   return {
-    ...(workflow() ? { reasoning: $("reasoning").value, safety: $("safety").value } : {}),
+    ...(workflow()
+      ? { ...warehouseDraft, reasoning: $("reasoning").value, safety: $("safety").value }
+      : {}),
     ...(localCart()
       ? {
           noise: +$("noise").value,
@@ -94,6 +97,8 @@ function configure(state) {
   for (const id of choices) $(id).value = String(state.options[id]);
   $("reasoning").value = state.options.reasoning ?? "baseline";
   $("safety").value = state.options.safety ?? "supervised";
+  warehouseDraft = Object.fromEntries(Object.entries(state.warehouse_methods ?? {})
+    .map(([key, names]) => [key, state.options[key] ?? names[0]]));
   if (old && old !== state.target) notify("Running on " + state.target);
 }
 function draftMode() {
@@ -281,6 +286,80 @@ for (const [id, [name, description]] of Object.entries(modes)) {
   };
   $("modes").append(b);
 }
+// The local worker advertises the methods it can confirm on every frame.
+// Existing controller, guidance and workflow inputs remain the source of truth.
+const warehousePages = {
+  slam: ["estimation"],
+  perception: ["perception"],
+  prediction: ["prediction"],
+  belief: ["belief"],
+  reasoning: ["reasoning", "safety"],
+  planning: ["planning", "guidance"],
+  control: ["controller", "safety"],
+};
+const fieldNames = {
+  estimation: "Wall registration", perception: "Segmentation", prediction: "Forecast",
+  belief: "Pose update", planning: "Detour strategy", guidance: "Crossing response",
+  controller: "Controller", reasoning: "Reasoning", safety: "Safety",
+};
+const methodNames = new Map([
+  ["median", "Median"], ["trimmed-mean", "Trimmed mean"],
+  ["gaussian", "Gaussian"], ["robust", "Robust Gaussian"],
+  ["standard", "Standard"], ["calibrated", "Noise calibrated"], ["fixed-gap", "Fixed gap"],
+  ["adaptive", "Adaptive"], ["linear", "Linear"], ["quadratic", "Quadratic"],
+  ["reactive", "Reactive"], ["pass-memory", "Pass memory"],
+]);
+let methodLayout;
+function warehouseControls() {
+  const panel = $("liveMethods");
+  const keys = (replay || !workflow() ? [] : warehousePages[page] ?? []).filter((key) =>
+    Object.hasOwn(warehouseDraft, key) || $(key) instanceof HTMLSelectElement);
+  panel.hidden = !keys.length;
+  if (panel.hidden) return;
+  const fields = $("methodFields");
+  const layout = JSON.stringify([page, live.generation, live.warehouse_methods]);
+  if (layout !== methodLayout) {
+    fields.replaceChildren();
+    for (const key of keys) {
+      const label = document.createElement("label");
+      const select = document.createElement("select");
+      select.id = "method-" + key;
+      if (Object.hasOwn(warehouseDraft, key)) {
+        for (const name of live.warehouse_methods[key])
+          select.add(new Option(methodNames.get(name) ?? name, name));
+      } else {
+        for (const item of $(key).options) select.add(new Option(item.text, item.value));
+      }
+      select.onchange = () => {
+        if (Object.hasOwn(warehouseDraft, key)) warehouseDraft[key] = select.value;
+        else $(key).value = select.value;
+        settings();
+      };
+      label.append(fieldNames[key], select);
+      fields.append(label);
+    }
+    methodLayout = layout;
+  }
+  const draft = options();
+  const active = [];
+  for (const key of keys) {
+    const select = $("method-" + key);
+    select.value = draft[key];
+    select.disabled = pending || (key === "safety" && draft.reasoning === "agent");
+    const choice = [...select.options].find((option) => option.value === live.options[key]);
+    if (choice) active.push(choice.text);
+  }
+  $("currentMethods").textContent = live.target === "Mac mini" && !bodies.includes(live.mode)
+    ? "Active · " + active.join(" / ")
+    : "Load the local warehouse to activate";
+  $("applyMethods").disabled = $("load").disabled;
+  const changed = Object.keys(fieldNames).filter((key) => draft[key] !== live.options[key]);
+  $("draftNotice").textContent = changed.length
+    ? "Reset applies all scenario settings. Changed methods · " +
+      changed.map((key) => fieldNames[key]).join(", ")
+    : "Applies to the shared simulation. Save your run before resetting.";
+}
+$("applyMethods").onclick = () => $("load").click();
 function settings() {
   $("experiments").hidden = !localCart();
   $("workflow").hidden = !workflow();
@@ -325,6 +404,7 @@ function settings() {
       $("host").value === live.target &&
       Object.entries(options()).every(([id, value]) => value === live.options[id]));
   $("load").textContent = pending ? "…" : "Load";
+  warehouseControls();
 }
 $("seed").required = true;
 $("seed").oninput = settings;
@@ -942,6 +1022,7 @@ function navigate(key, push = true) {
     if (a.dataset.page === key) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
+  loadMethods();
   if (key === "datasets") {
     requestId++;
     return showDatasets();
@@ -951,8 +1032,7 @@ function navigate(key, push = true) {
   pressed($("live"), !replay);
   pressed($("library"), !!replay);
   $("compare").hidden = key !== "benchmarks";
-  $("methodBench").hidden = key !== "benchmarks";
-  if (key === "benchmarks") loadMethods();
+  warehouseControls();
   paint();
 }
 function locate() {
@@ -1117,9 +1197,10 @@ function agentName(frame) {
     return "Apple on-device model";
   return frame.reasoning === "agent" ? "Lookahead agent" : "Recorded agent";
 }
-function inspectModel(model) {
+function inspectModel(model, reason) {
   // The recording contains cumulative usage at each tick, including fallback decisions.
   $("modelAudit").hidden = !model;
+  $("modelDecision").hidden = true;
   if (!model) return;
   const count = (n) => Number.isSafeInteger(n) && n >= 0 ? String(n) : "—";
   $("modelProvider").textContent = providerNames.get(model.provider) ?? model.provider ?? "—";
@@ -1128,6 +1209,23 @@ function inspectModel(model) {
   $("modelCalls").textContent = count(model.calls) + " / " + count(model.limit);
   $("modelInput").textContent = count(model.input_tokens);
   $("modelOutput").textContent = count(model.output_tokens);
+  const valid = (p) => Number.isFinite(p) && p >= 0 && p <= 1;
+  const { hold, replan } = model.probabilities ?? {};
+  const showPair = valid(hold) && valid(replan) && Math.abs(hold + replan - 1) <= 1e-6;
+  const showConfidence = valid(model.confidence);
+  const decision = $("modelDecision");
+  decision.hidden = reason !== "Policy selection" || !(showPair || showConfidence);
+  const percent = (p) => (100 * p).toFixed(1) + "%";
+  $("modelDecisionTitle").textContent = Number.isSafeInteger(model.call_index)
+    ? "Decision · call " + model.call_index
+    : "Decision scores";
+  for (const [id, value, show] of [
+    ["modelHold", hold, showPair], ["modelReplan", replan, showPair],
+    ["modelConfidence", model.confidence, showConfidence],
+  ]) {
+    $(id).parentElement.hidden = !show;
+    $(id).textContent = !decision.hidden && show ? percent(value) : "";
+  }
 }
 function inspectAudit(f, meta) {
   const panel = $("audit");
@@ -1140,7 +1238,7 @@ function inspectAudit(f, meta) {
   if (!["control", "reasoning"].includes(page)) return true;
   panel.hidden = false;
   const agent = f.agent;
-  inspectModel(replay && f.reasoning === "model" ? agent?.model : null);
+  inspectModel(replay && f.reasoning === "model" ? agent?.model : null, agent?.reason);
   const actual = Math.hypot(...audit.velocity);
   const scale = Math.max(1.45, audit.requested_mps, actual);
   $("auditMode").textContent = audit.mode === "supervised" ? "Supervised" : "Legacy check";
@@ -1186,6 +1284,10 @@ function inspectFrame(f) {
   const position = ["Pose error · cm", (g) => g.error * 100];
   const reward = ["Reward per tick", (g) => g.reward];
   function show(title, details, signal, note) {
+    for (const key of warehousePages[page] ?? []) {
+      const value = f.warehouse_methods?.[key];
+      if (value) details[fieldNames[key]] = methodNames.get(value) ?? value;
+    }
     $("focusTitle").textContent = title;
     $("context").textContent = note;
     const list = $("details");
@@ -1609,7 +1711,35 @@ $("cloudReset").onclick = () => {
 };
 new ResizeObserver(drawCloud).observe(cloudCanvas);
 
-// Load the catalog on demand. The benchmark has its own lifecycle and never posts to Studio.
+// Each benchmark uses its package's own fixture, independent of the Studio session.
+const trialsByPage = {
+  simulation: ["robotics-sim"],
+  slam: ["slam-baselines"],
+  perception: ["perception-lab"],
+  prediction: ["prediction-lab"],
+  belief: ["robotics-belief"],
+  reasoning: ["reasoning-lab"],
+  planning: ["motion-planning-lab"],
+  control: ["control-lab", "robotics-safety"],
+  runtime: ["robotics-runtime", "robotics-core"],
+  datasets: ["robotics-viz"],
+  compute: ["robotics-bench", "robotics-runtime"],
+};
+const trialTopics = new Map([
+  ["robotics-sim", "MuJoCo corridor policies"],
+  ["slam-baselines", "IMU and position fixes"],
+  ["perception-lab", "Object segmentation"],
+  ["prediction-lab", "Trajectory forecasts"],
+  ["robotics-belief", "Filtering and smoothing"],
+  ["reasoning-lab", "Task recovery"],
+  ["motion-planning-lab", "Grid routes"],
+  ["control-lab", "Scalar tracking"],
+  ["robotics-safety", "Braking constraints"],
+  ["robotics-runtime", "Job scheduling"],
+  ["robotics-core", "Sensor synchronization"],
+  ["robotics-bench", "Sensor queue policies"],
+  ["robotics-viz", "3D trajectory simplification"],
+]);
 const loadMethods = (() => {
   const form = $("benchForm"),
     inputs = $("benchInputs"),
@@ -1618,7 +1748,21 @@ const loadMethods = (() => {
     status = $("benchStatus"),
     submit = $("benchSubmit"),
     download = $("benchDownload");
+  const panel = $("methodBench");
+  const results = new Map();
   let catalog, loading = false;
+  function remember(key, value) {
+    try {
+      localStorage.setItem(base + "/bench/" + key, JSON.stringify(value));
+    } catch { /* The page stays usable with storage disabled. */ }
+  }
+  function recalled(key) {
+    try {
+      return JSON.parse(localStorage.getItem(base + "/bench/" + key));
+    } catch {
+      return null;
+    }
+  }
 
   function selected() {
     return Array.from(choices.querySelectorAll("input:checked"), (item) => item.value);
@@ -1630,18 +1774,45 @@ const loadMethods = (() => {
     status.textContent = submit.disabled ? "Select between one and eight methods." : "";
   }
   function list() {
+    const name = packages.value;
+    remember("page:" + page, name);
+    const previous = recalled("options:" + name);
+    const seed = previous?.seed;
+    $("benchSeed").value = Number.isInteger(seed) && seed >= 0 && seed <= 999999 ? seed : 41;
+    const saved = Array.isArray(previous?.methods) ? previous.methods : [];
+    const restore = catalog[name].some((entry) => saved.includes(entry.name));
+    const topic = trialTopics.get(name) ?? name;
+    $("benchTitle").textContent = "Compare · " + topic;
+    $("benchHelp").textContent =
+      "This local CPU trial uses simulated inputs. Live settings and recording playback stay unchanged.";
     choices.replaceChildren();
     catalog[packages.value].forEach(({ name, revision, description }, i) => {
       const label = document.createElement("label"),
         check = document.createElement("input");
       check.type = "checkbox";
       check.value = name;
-      check.checked = i < 3;
+      check.checked = restore ? saved.includes(name) : i < 3;
       label.append(check);
       labelled(label, name + " · v" + revision, description);
       choices.append(label);
     });
     selectionChanged();
+    $("benchResults").hidden = !results.has(name);
+    if (results.has(name)) display(results.get(name));
+  }
+  function configurePackages() {
+    const available = trialsByPage[page] ?? Object.keys(catalog).sort();
+    const names = available.filter((name) => catalog[name]?.length);
+    form.hidden = !names.length;
+    $("benchResults").hidden = true;
+    if (!names.length) {
+      status.textContent = "No matching benchmark is installed on this host.";
+      return;
+    }
+    packages.replaceChildren(...names.map((name) => new Option(name, name)));
+    const previous = recalled("page:" + page);
+    if (names.includes(previous)) packages.value = previous;
+    list();
   }
   function display(result) {
     const { runs, experiment_id, seed } = result;
@@ -1682,14 +1853,19 @@ const loadMethods = (() => {
     inputs.disabled = true;
     status.textContent = "Running the selected methods…";
     try {
-      display(await get("/api/methods", {
+      const result = await get("/api/methods", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Simulation": "1" },
         body: JSON.stringify(request),
         signal: AbortSignal.timeout(60000),
-      }));
-      status.textContent = "Comparison complete.";
+      });
+      results.set(request.package, result);
+      if (packages.value === request.package && !form.hidden) {
+        display(result);
+        status.textContent = "Comparison complete.";
+      }
     } catch (error) {
+      if (packages.value !== request.package || form.hidden) return;
       status.textContent = error.name === "TimeoutError"
         ? "Timed out waiting for results. Check the local worker before retrying."
         : "Could not run these methods. Check the local worker and try again.";
@@ -1698,31 +1874,40 @@ const loadMethods = (() => {
     }
   };
   packages.onchange = list;
-  choices.onchange = selectionChanged;
-  $("benchSeed").oninput = selectionChanged;
+  choices.onchange = $("benchSeed").oninput = () => {
+    selectionChanged();
+    if (!submit.disabled && $("benchSeed").checkValidity())
+      remember("options:" + packages.value, {
+        methods: selected(), seed: $("benchSeed").valueAsNumber,
+      });
+  };
   async function load() {
-    if (catalog || loading) return;
+    const anchor = $(page === "datasets" ? "dataStatus" : "inspector");
+    anchor.before(panel);
+    panel.open = page === "benchmarks";
+    $("benchTitle").textContent = "Compare methods";
+    $("benchHelp").textContent = "Only installed local CPU benchmarks are available.";
+    if (catalog) return configurePackages();
+    if (loading) return;
     loading = true;
     $("benchRetry").hidden = true;
     status.textContent = "Loading installed methods…";
     try {
       const response = await get("/api/methods");
-      const names = Object.keys(response.packages).filter((key) => response.packages[key].length);
-      if (!names.length) throw new Error("No methods available");
-      names.sort();
-      packages.replaceChildren(...names.map((key) => new Option(key, key)));
       catalog = response.packages;
-      list();
-      form.hidden = false;
+      configurePackages();
     } catch {
       catalog = null;
-      status.textContent = "Local benchmarks unavailable. You can still compare recordings below.";
+      status.textContent = "Local benchmarks unavailable. Studio playback is independent.";
       $("benchRetry").hidden = false;
     } finally {
       loading = false;
     }
   }
-  $("benchRetry").onclick = load;
+  $("benchRetry").onclick = () => {
+    load();
+    panel.open = true;
+  };
   return load;
 })();
 locate();
