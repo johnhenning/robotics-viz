@@ -100,7 +100,9 @@ class Library:
 
 
 Target = Callable[[str, int, Record], Episode]
-EXPERIMENT = dict(noise=0.006, dropout=0.0, delay=0, obstacle="scenario", controller="baseline")
+EXPERIMENT = dict(
+    noise=0.006, dropout=0.0, delay=0, obstacle="scenario", controller="baseline", guidance="local"
+)
 DEFAULTS = dict(**EXPERIMENT, goal=0.0, cap=1.05, policy="passive", effort=0.3)
 
 
@@ -146,7 +148,12 @@ class Session:
             not isinstance(host, str)
             or host not in self.targets
             or not isinstance(opts, dict)
-            or opts.keys() not in (DEFAULTS.keys(), DEFAULTS.keys() - EXPERIMENT.keys())
+            or opts.keys()
+            not in (
+                DEFAULTS.keys(),
+                DEFAULTS.keys() - {"guidance"},
+                DEFAULTS.keys() - EXPERIMENT.keys(),
+            )
         ):
             raise ValueError("Invalid execution target or options")
         opts = {**EXPERIMENT, **opts}
@@ -159,6 +166,8 @@ class Session:
             "seeded",
         ) or opts["controller"] not in ("baseline", "gentle", "pid", "lqr", "mpc"):
             raise ValueError("Invalid experiment")
+        if opts["guidance"] not in ("local", "interactive"):
+            raise ValueError("Invalid guidance")
         if host != "Mac mini" or mode in BODIES:
             if any(opts[k] != v for k, v in EXPERIMENT.items()):
                 raise ValueError("These settings require a local warehouse")
@@ -181,6 +190,8 @@ class Session:
         episode = self.targets[host](mode, seed, opts.copy())
         try:
             first = episode.step()
+            if opts["guidance"] == "interactive" and first.get("guidance") != "interactive":
+                raise RuntimeError("Target lacks interactive guidance")
             if learned and (
                 first.get("decision") != opts["policy"] or not first.get("actor_sha256")
             ):
