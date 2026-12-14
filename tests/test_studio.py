@@ -125,6 +125,11 @@ def test_proxy_mount_stream_and_saved_run(tmp_path: Path) -> None:
         try:
             assert b'"/robolab/studio.js"' in request("/")
             assert b'"/robolab/studio.css"' in request("/")
+            from robotics_viz.studio import PAGES
+
+            assert len(PAGES) == 12
+            for page in PAGES:
+                assert request("/" + page) == request("/")
             assert b"EventSource" in request("/studio.js")
             assert b"@media" in request("/studio.css")
             stream.request("GET", "/api/live", headers=headers)
@@ -195,3 +200,38 @@ def test_preview_byte_ranges_and_allowlist(tmp_path: Path) -> None:
         finally:
             http.shutdown()
             worker.join()
+
+
+def test_run_identity_and_local_config(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    session = Session(Fixture, Library(tmp_path), {"Mac mini": lambda m, s, o: Fixture(m, s)})
+    run = session.state()["frame"]["run_id"]
+    assert session.command(dict(op="step", generation=1))["frame"]["run_id"] == run
+    assert session.command(dict(op="save", generation=1))["run_id"] == run
+    for bad in [{"noise": True}, {"dropout": 2}, {"delay": -1}, {"obstacle": "invalid"}]:
+        with pytest.raises(ValueError):
+            session.reset("changed", 12, options={**DEFAULTS, **bad})
+    session.reset("changed", 12, options={**DEFAULTS, "delay": 3})
+    assert session.state()["frame"]["run_id"] != run
+
+
+def test_local_intervention_and_deadline(tmp_path: Path) -> None:
+    class Editable(Fixture):
+        def intervene(self, command: str) -> None:
+            if command != "east":
+                raise ValueError
+            self.command = command
+
+    session = Session(Editable, Library(tmp_path))
+    cmd = dict(op="intervene", command="east", generation=1)
+    with pytest.raises(ValueError):
+        session.command({**cmd, "command": "other"})
+    session.command(dict(op="start", generation=1))
+    with pytest.raises(ValueError):
+        session.command(cmd)
+    session.command(dict(op="pause", generation=1))
+    frame = session.command(cmd)["frame"]
+    assert frame["tick"] == 1 and "missed" not in frame
+    session.advance(0.0)
+    assert session.frames[-1]["missed"]

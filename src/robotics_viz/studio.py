@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import threading
@@ -16,6 +17,9 @@ from urllib.parse import urlsplit
 Record = dict[str, Any]
 MODES = ("crossing", "original", "traffic", "changed")
 BODIES = ("humanoid", "ant", "swimmer")
+PAGES = frozenset(
+    "simulation slam perception prediction belief reasoning planning control runtime datasets benchmarks compute".split()
+)
 RATE = (0.25, 0.5, 1, 2)
 
 
@@ -61,6 +65,7 @@ class Library:
         meta = dict(
             id=key,
             created=time.time(),
+            run_id=frames[0].get("run_id", key),
             source=source,
             options=options or {},
             mode=mode,
@@ -80,7 +85,8 @@ class Library:
 
 
 Target = Callable[[str, int, Record], Episode]
-DEFAULTS = dict(goal=0.0, cap=1.05, policy="passive", effort=0.3)
+EXPERIMENT = dict(noise=0.006, dropout=0.0, delay=0, obstacle="scenario", controller="baseline")
+DEFAULTS = dict(**EXPERIMENT, goal=0.0, cap=1.05, policy="passive", effort=0.3)
 
 
 class Session:
@@ -122,10 +128,26 @@ class Session:
             not isinstance(host, str)
             or host not in self.targets
             or not isinstance(opts, dict)
-            or opts.keys() != DEFAULTS.keys()
+            or opts.keys() not in (DEFAULTS.keys(), DEFAULTS.keys() - EXPERIMENT.keys())
         ):
             raise ValueError("Invalid execution target or options")
+        opts = {**EXPERIMENT, **opts}
+        if opts["obstacle"] not in (
+            "scenario",
+            "clear",
+            "north",
+            "south",
+            "center",
+            "seeded",
+        ) or opts["controller"] not in ("baseline", "gentle", "pid", "lqr", "mpc"):
+            raise ValueError("Invalid experiment")
+        if host != "Mac mini" or mode in BODIES:
+            if any(opts[k] != v for k, v in EXPERIMENT.items()):
+                raise ValueError("These settings require a local warehouse")
         for key, values in (
+            ("noise", (0, 0.006, 0.03)),
+            ("dropout", (0, 0.25, 0.75, 1)),
+            ("delay", (0, 1, 3)),
             ("goal", (-1.4, 0.0, 1.4)),
             ("cap", (0.65, 1.05, 1.45)),
             ("effort", (0.1, 0.3, 0.6)),
@@ -134,6 +156,7 @@ class Session:
                 raise ValueError("Invalid scenario setting")
         if opts["policy"] not in ("passive", "wave", "pulse"):
             raise ValueError("Invalid control signal")
+        opts["delay"] = int(opts["delay"])
         episode = self.targets[host](mode, seed, opts.copy())
         try:
             first = episode.step()
@@ -144,17 +167,30 @@ class Session:
             self.episode.close()
         self.target, self.options = host, opts.copy()
         self.episode = episode
-        self.frames = [first]
+        self.run_id = secrets.token_hex(12)
+        self.frames = [dict(first, run_id=self.run_id)]
         self.running = self.error = False
         self.generation += 1
         self.mode, self.seed = mode, seed
 
-    def advance(self) -> None:
+    def advance(self, due: float | None = None) -> None:
         if self.frames[-1].get("done") or self.error:
             raise ValueError("Reset the episode first")
         assert self.episode is not None
         try:
-            self.frames.append(self.episode.step())
+            start = time.monotonic()
+            cpu = time.process_time()
+            frame: Record = dict(self.episode.step(), run_id=self.run_id)
+            frame["server_cpu_ms"] = (time.process_time() - cpu) * 1000
+            frame["server_step_ms"] = (time.monotonic() - start) * 1000
+            if hasattr(os, "getloadavg"):
+                frame["server_load"] = os.getloadavg()[0]
+            if due is not None:
+                budget = frame.get("dt", 1 / 30) / self.speed
+                frame["response_ms"] = (time.monotonic() - due) * 1000
+                frame["missed"] = frame["response_ms"] >= budget * 1000
+                frame["budget_ms"] = budget * 1000
+            self.frames.append(frame)
         except Exception:
             self.error = True
             self.running = False
@@ -200,6 +236,17 @@ class Session:
                     self.running = True
                 elif op == "pause":
                     self.running = False
+                elif op == "intervene" and not self.running:
+                    change = getattr(self.episode, "intervene", None)
+                    if (
+                        not change
+                        or self.frames[-1].get("done")
+                        or self.error
+                        or not isinstance(req.get("command"), str)
+                    ):
+                        raise ValueError("Pause a local cart first")
+                    change(req["command"])
+                    self.advance()
                 elif op == "step" and not self.running:
                     self.advance()
                 elif (
@@ -227,7 +274,7 @@ class Session:
                     self.lock.wait(remaining)
                     continue
                 try:
-                    self.advance()
+                    self.advance(due)
                 except Exception:
                     self.running = False
                     self.error = True
@@ -369,6 +416,8 @@ def server(
                 "/studio.js": ("studio.js", "text/javascript"),
                 "/studio.css": ("studio.css", "text/css"),
             }
+            if path.strip("/") in PAGES and path.startswith("/") and path.count("/") <= 1:
+                path = "/"
             if path in assets:
                 filename, kind = assets[path]
                 data = (static / filename).read_bytes()
