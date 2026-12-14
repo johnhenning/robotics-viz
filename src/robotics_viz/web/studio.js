@@ -1101,6 +1101,11 @@ function trace(frames, label, value) {
   c.fillStyle = c.strokeStyle;
   c.fill();
 }
+function agentName(frame) {
+  if (frame.reasoning === "apple" && frame.agent?.policy === "apple")
+    return "Apple on-device model";
+  return frame.reasoning === "agent" ? "Lookahead agent" : "Recorded agent";
+}
 function inspectAudit(f, meta) {
   const panel = $("audit");
   panel.hidden = true;
@@ -1124,7 +1129,7 @@ function inspectAudit(f, meta) {
   $("auditNote").textContent = audit.reason + " · Gap " + gap + " · Target " +
     decimal(audit.target_mps, 3) + " m/s";
   $("auditAction").textContent = agent
-    ? "Search agent · " + agent.action
+    ? agentName(f) + " · " + agent.action
     : "Baseline · " + f.decision;
   $("auditReason").textContent = agent ? agent.reason : f.reason;
   const tools = $("auditTools");
@@ -1401,7 +1406,7 @@ function inspectFrame(f) {
       const decision = (g) => g.agent?.action ?? g.decision;
       const changes = frames.filter((g, i) => !i || decision(g) !== decision(frames[i - 1]));
       return show(
-        audited && f.agent ? "Search agent decisions" : "Decision history",
+        audited && f.agent ? agentName(f) + " decisions" : "Decision history",
         {
           ...(audited && f.agent
             ? { Policy: f.agent.policy, Action: f.agent.action, "Tools used": f.agent.tools.length }

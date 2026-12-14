@@ -158,6 +158,13 @@ def test_warehouse_audit(tmp_path: Path, width: int) -> None:
     )
     legacy = Cart("crossing", 41, {})
     old = library.save("crossing", 41, [legacy.step(), legacy.step()], "Testbench")
+    apple_options = {"reasoning": "apple", "safety": "supervised"}
+    imported = Cart("crossing", 41, {**apple_options, "reasoning": "agent"})
+    frames = [imported.step(), imported.step()]
+    for frame in frames:
+        frame["reasoning"] = "apple"
+        frame["agent"]["policy"] = "apple"
+    apple = library.save("crossing", 41, frames, "Offline", apple_options)
     with server(session, 0) as http, api.sync_playwright() as pw:
         worker = Thread(target=http.serve_forever)
         worker.start()
@@ -171,6 +178,7 @@ def test_warehouse_audit(tmp_path: Path, width: int) -> None:
             page.goto(base + "/reasoning")
             page.wait_for_selector("#audit")
             assert page.input_value("#safety") == "supervised"
+            assert page.locator('#reasoning option[value="apple"]').count() == 0
             page.select_option("#host", "Testbench")
             assert not page.is_visible("#workflow")
             page.click("#load")
@@ -199,12 +207,16 @@ def test_warehouse_audit(tmp_path: Path, width: int) -> None:
             page.goto(base + f"/control#run={new['id']}&frame=1")
             page.wait_for_selector("#collection")
             assert "Velocity audit" == page.inner_text("#focusTitle")
-            assert page.inner_text("#auditAction") == "Search agent · hold"
+            assert page.inner_text("#auditAction") == "Lookahead agent · hold"
             assert page.inner_text("#requestSpeed") == "1.000 m/s"
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.goto(base + f"/reasoning#run={old['id']}&frame=1")
             page.wait_for_selector('#context:has-text("No agent audit")')
             assert not page.is_visible("#audit")
+            page.goto(base + f"/reasoning#run={apple['id']}&frame=1")
+            page.wait_for_selector('#focusTitle:text-is("Apple on-device model decisions")')
+            assert page.inner_text("#auditAction") == "Apple on-device model · hold"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors
             browser.close()
         finally:
