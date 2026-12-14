@@ -1754,3 +1754,40 @@ body.expanded {
  #graspCamera{display:flex;max-width:none;gap:10px;margin-top:8px;text-align:left}
  #graspImage{width:90px;height:60px}
 }
+
+#experimentNav {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 18px;
+}
+#experimentNav a {
+  min-height: 46px;
+  padding: 7px 5px;
+  background: white;
+  border: 1px solid var(--border);
+  color: #354760;
+  font-size: 14px;
+  text-align: center;
+  white-space: normal;
+  line-height: 1.25;
+}
+#experimentNav svg { color: var(--blue); }
+#experimentNav a:hover { border-color: #88abf4; }
+#experimentNav a[aria-current] { border-color: #295ed8; background: #e9f0ff; color: #194dc4; }
+#experimentNote { color: #465a78; margin: 0 0 16px; }
+#studio.experiment #methodBench,
+#studio.vlaOnly > :not(.intro, #experimentNav, #experimentNote, #vlaPanel),
+#studio.vlaOnly .intro .secondary,
+#studio.setupOnly :is(#snapshot, #mission, #player, #inspector, #liveMethods, #jog, .metrics, .display, footer),
+#studio.setupOnly.unavailable :is(.layout, #launcher) { display: none; }
+#studio.setupOnly .layout { display: block; max-width: 660px; }
+#studio.setupOnly aside { width: auto; }
+@media (max-width: 850px) {
+  #experimentNav a { flex-direction: column; gap: 5px; font-size: 12px; }
+}
+@media (max-width: 580px) {
+  #experimentNav { grid-template-columns: repeat(6, minmax(0,1fr)); gap: 6px; }
+  #experimentNav a { grid-column: span 2; }
+  #experimentNav a:nth-child(n + 4) { grid-column: span 3; flex-direction: row; }
+}

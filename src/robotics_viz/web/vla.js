@@ -16,7 +16,7 @@ const { initVla, paintVla } = (() => {
     "on the wooden cabinet",
   ];
   const labels = {
-    idle: "Ready to run", starting: "Starting SmolVLA", running: "Running", paused: "Paused",
+    idle: "Ready to run", starting: "Starting policy", running: "Running", paused: "Paused",
     cancelled: "Cancelled", success: "Goal reached", timeout: "Time limit reached", failed: "Run failed",
   };
   const actions = ["ΔX", "ΔY", "ΔZ", "ΔRx", "ΔRy", "ΔRz", "Grip"];
@@ -28,13 +28,49 @@ const { initVla, paintVla } = (() => {
   const example = () => "pick up the black bowl " + positions[+$("vlaTask").value] + " and place it on the plate";
   const canPoll = () => panel.open && !panel.hidden && !$("studio").hidden && !document.hidden;
 
+  const hostNames = { local: "Mac mini", testbench: "Testbench" };
+  const descriptions = {
+    smolvla: "SmolVLA · Two cameras and arm state · Relative motion",
+    pi05: "π₀.₅ · Two cameras and arm state · Relative motion",
+    xvla: "X-VLA · Two cameras and arm state · Absolute pose",
+    openvla: "OpenVLA 7B · Overhead camera only · Relative motion",
+  };
+  const fallback = [{ id: "smolvla", label: "SmolVLA", hosts: ["local"] }];
+  let models = [], catalogKey = "";
+
+  function setHosts(preferred) {
+    const model = models.find(m => m.id === $("vlaModel").value);
+    const hosts = model?.hosts || [];
+    $("vlaHost").replaceChildren(...hosts.map(id => new Option(hostNames[id], id)));
+    if (hosts.includes(preferred)) $("vlaHost").value = preferred;
+    $("vlaModelInfo").textContent = descriptions[model?.id] ?? "";
+  }
+
+  function choices(run, newRun) {
+    const next = run.models || fallback;
+    const key = JSON.stringify(next);
+    if (key === catalogKey && !newRun) return;
+    catalogKey = key;
+    models = next;
+    const selected = newRun && run.id ? run.model : $("vlaModel").value;
+    $("vlaModel").replaceChildren(...models.map(({id, label, hosts}) => {
+      const item = new Option(label + (hosts.length ? "" : " · unavailable"), id);
+      item.disabled = !hosts.length;
+      return item;
+    }));
+    if (models.some(m => m.id === selected && m.hosts.length)) $("vlaModel").value = selected;
+    setHosts(newRun && run.id ? run.host : $("vlaHost").value);
+  }
+
   function controls() {
     const text = $("vlaText").value;
     const goal = text === example() ? "" : "Scene goal · " + example();
     if ($("vlaGoal").textContent !== goal) $("vlaGoal").textContent = goal;
     $("vlaText").setCustomValidity(text.trim() && /^[ -~]+$/.test(text)
       ? "" : "Enter a single line of printable English text.");
-    $("vlaStart").disabled = !current || active() || editing;
+    $("vlaStart").disabled = !current || active() || editing || !$("vlaHost").value;
+    $("vlaModel").disabled = editing || active() || !models.length;
+    $("vlaHost").disabled = editing || active() || $("vlaHost").length < 2;
     $("vlaPause").disabled = editing || !active();
     $("vlaPause").textContent = current?.status === "paused" ? "Resume" : "Pause";
     $("vlaCancel").disabled = editing || !active();
@@ -51,8 +87,12 @@ const { initVla, paintVla } = (() => {
     const values = frame.libero.action;
     if (values?.length === actions.length) history.set(frame.tick, values);
     const x = tick => 2 + 156 * tick / Math.max(1, current.count - 1);
-    const y = value => 10 - 9 * Math.max(-1, Math.min(1, value));
-    rows.forEach(({line, mark, value}, i) => {
+    const absolute = frame.libero.control_mode === "absolute";
+    $("vlaUnits").textContent = absolute ? "m · rad · grip" : "−1 to +1";
+    rows.forEach(({line, mark, value, label}, i) => {
+      const range = absolute && i < 6 ? (i < 3 ? 2 : 3.15) : 1;
+      const y = value => 10 - 9 * value / range;
+      label.textContent = absolute ? actions[i].replace("Δ", "") : actions[i];
       let d = "";
       for (const [tick, row] of history)
         if (Number.isFinite(row[i])) d += "M" + x(tick) + ",10V" + y(row[i]);
@@ -63,6 +103,7 @@ const { initVla, paintVla } = (() => {
   }
 
   function display(run) {
+    choices(run, run.id !== current?.id);
     if (run.id !== current?.id) {
       history.clear();
       cursor = null;
@@ -75,6 +116,10 @@ const { initVla, paintVla } = (() => {
     current = run;
     const f = run.frame;
     const status = labels[run.status];
+    const name = models.find(m => m.id === (run.model || "smolvla"))?.label || run.model;
+    $("vlaIdentity").hidden = !run.id;
+    $("vlaIdentity").textContent = [name, hostNames[run.host || "local"],
+      f?.revision?.slice(0, 10)].filter(Boolean).join(" · ");
     $("vlaStatus").textContent = status;
     $("vlaStatus").dataset.status = run.status;
     $("vlaBadge").hidden = !active();
@@ -183,10 +228,15 @@ const { initVla, paintVla } = (() => {
     };
     $("vlaText").value = example();
     $("vlaText").oninput = controls;
+    $("vlaModel").onchange = () => {
+      setHosts($("vlaHost").value);
+      controls();
+    };
     $("vlaForm").onsubmit = e => {
       e.preventDefault();
       if (!$("vlaStart").disabled)
-        request("start", {task: +$("vlaTask").value, text: $("vlaText").value, seed: $("vlaSeed").valueAsNumber});
+        request("start", {...(current.models ? {model: $("vlaModel").value, host: $("vlaHost").value} : {}),
+          task: +$("vlaTask").value, text: $("vlaText").value, seed: $("vlaSeed").valueAsNumber});
     };
     $("vlaPause").onclick = () => request(current.status === "paused" ? "resume" : "pause");
     $("vlaExport").onclick = async () => {
@@ -199,7 +249,7 @@ const { initVla, paintVla } = (() => {
         });
         if (!res.ok) throw new Error();
         const a = document.createElement("a");
-        a.download = "smolvla-" + id + ".json";
+        a.download = (current.model || "smolvla") + "-" + id + ".json";
         a.href = URL.createObjectURL(await res.blob());
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 30000);
@@ -221,7 +271,9 @@ const { initVla, paintVla } = (() => {
     };
     for (const action of actions) {
       const row = document.createElement("div");
-      row.append(action);
+      const label = document.createElement("span");
+      label.textContent = action;
+      row.append(label);
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("viewBox", "0 0 160 20");
       svg.setAttribute("preserveAspectRatio", "none");
@@ -235,26 +287,21 @@ const { initVla, paintVla } = (() => {
       path("#425877").setAttribute("d","M0,10H160");
       const line = path("currentColor"), mark = path("#ffffffad");
       const value = document.createElement("output");
-      rows.push({line,mark,value});
+      rows.push({line,mark,value,label});
       row.append(svg,value);
       $("vlaChannels").append(row);
     }
     panel.ontoggle = visibility;
     document.addEventListener("visibilitychange", visibility);
     new MutationObserver(visibility).observe($("studio"), { attributes:true, attributeFilter:["hidden"] });
-    function openLink() {
-      if (location.hash === "#vla") panel.open = true;
-    }
-    window.addEventListener("hashchange", openLink);
-    openLink();
     controls();
   }
 
   function paintVla() {
-    const hidden = !live?.vla || !!replay;
+    const hidden = !live?.vla || experiment !== "vla";
     if (panel.hidden !== hidden) {
       panel.hidden = hidden;
-      if (!hidden && location.hash === "#vla") panel.scrollIntoView({block: "start"});
+      panel.open = !hidden;
     }
     visibility();
   }

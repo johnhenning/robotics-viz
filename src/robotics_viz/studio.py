@@ -39,6 +39,7 @@ ACTOR_FIELDS = frozenset("id kind x y yaw speed length width".split())
 PAGES = frozenset(
     "simulation slam perception prediction belief reasoning planning control runtime datasets benchmarks compute".split()
 )
+EXPERIMENTS = frozenset({"warehouse", "driving", "locomotion", "grasping", "vla"})
 RATE = (0.25, 0.5, 1, 2)
 
 
@@ -1029,7 +1030,9 @@ def server(
                 "/studio.js": ("studio.js", "text/javascript"),
                 "/studio.css": ("studio.css", "text/css"),
             }
-            if path.strip("/") in PAGES and path.startswith("/") and path.count("/") <= 1:
+            if path in {f"/{key}" for key in PAGES} or path in {
+                f"/simulation/{key}" for key in EXPERIMENTS
+            }:
                 path = "/"
             if path in assets:
                 filename, kind = assets[path]
