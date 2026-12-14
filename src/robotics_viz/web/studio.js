@@ -436,9 +436,18 @@ function reset(mode, seed, restart = false, apply = false) {
 }
 $("apply").onclick = $("load").onclick;
 $("snapshot").onclick = () => control("save");
+// Fragments keep private replay identifiers out of HTTP requests and proxy logs.
+function cursorHash() {
+  return replay ? "#run=" + replay.meta.id + "&frame=" + index : "";
+}
+function pinCursor() {
+  const hash = cursorHash();
+  if (hash !== location.hash) history.replaceState(null, "", location.pathname + hash);
+}
 function seek(next) {
   playing = false;
   index = next;
+  pinCursor();
   paint();
 }
 function animate(now) {
@@ -449,7 +458,10 @@ function animate(now) {
   );
   if (next !== index) {
     index = next;
-    if (index === replay.frames.length - 1) playing = false;
+    if (index === replay.frames.length - 1) {
+      playing = false;
+      pinCursor();
+    }
     paint();
   }
   if (playing) requestAnimationFrame(animate);
@@ -480,13 +492,14 @@ $("speed").onchange = (e) => {
     syncPlayback();
   }
 };
-function changeView(record = null) {
+function changeView(record = null, initial = 0) {
   if (page === "datasets") navigate("simulation");
   showStudio();
   $("launcher").hidden = !!record;
   requestId++;
   replay = record;
-  index = 0;
+  index = record ? Math.min(initial, record.frames.length - 1) : 0;
+  pinCursor();
   playing = false;
   rate = 1;
   document.body.classList.toggle("recorded", !!record);
@@ -498,12 +511,13 @@ function changeView(record = null) {
   settings();
   paint();
 }
-async function openRun(id) {
+async function openRun(id, initial = 0) {
   const request = ++requestId;
+  if (id === replay?.meta.id) return;
   try {
     const data = await get("/api/recordings/" + id);
     if (request !== requestId) return;
-    changeView(data);
+    changeView(data, initial);
     list();
   } catch {
     if (request === requestId) notify("Could not open that recording.");
@@ -861,7 +875,10 @@ let page,
 
 function navigate(key, push = true) {
   if (!Object.hasOwn(pages, key)) key = "";
-  if (push && key !== page) history.pushState(null, "", base + "/" + key);
+  if (push && key !== page) {
+    pinCursor();
+    history.pushState(null, "", base + "/" + key + cursorHash());
+  }
   page = key;
   document.title = pages[key] + " · RoboLab";
   $("workspace").value = key;
@@ -870,7 +887,10 @@ function navigate(key, push = true) {
     if (a.dataset.page === key) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
-  if (key === "datasets") return showDatasets();
+  if (key === "datasets") {
+    pinCursor();
+    return showDatasets();
+  }
   if ($("media").hidden === false) requestId++;
   showStudio();
   pressed($("live"), !replay);
@@ -879,7 +899,12 @@ function navigate(key, push = true) {
   paint();
 }
 function locate() {
+  const hash = location.hash.match(/^#run=([a-f0-9]{24})&frame=([0-9]{1,3})$/);
   navigate(location.pathname.slice(base.length).replace(/^\/+|\/+$/g, ""), false);
+  if (hash && page !== "datasets") {
+    if (replay?.meta.id === hash[1]) seek(Math.min(Number(hash[2]), replay.frames.length - 1));
+    else openRun(hash[1], Number(hash[2]));
+  }
 }
 for (const [key, name] of Object.entries(pages)) {
   const a = document.createElement("a");
@@ -1244,6 +1269,8 @@ function inspectFrame(f) {
         {
           Current: f.decision,
           Reason: f.reason,
+          "Tree action": f.task?.action,
+          "Recovery ticks": f.task?.recovery_ticks,
           "Yield to track": f.hazard,
           "Since · s": decimal(changes.at(-1).t),
           Previous: changes.at(-2)?.decision,
