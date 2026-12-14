@@ -937,6 +937,8 @@ function navigate(key, push = true) {
   pressed($("live"), !replay);
   pressed($("library"), !!replay);
   $("compare").hidden = key !== "benchmarks";
+  $("methodBench").hidden = key !== "benchmarks";
+  if (key === "benchmarks") loadMethods();
   paint();
 }
 function locate() {
@@ -1499,4 +1501,121 @@ $("cloudReset").onclick = () => {
   drawCloud();
 };
 new ResizeObserver(drawCloud).observe(cloudCanvas);
+
+// Load the catalog on demand. The benchmark has its own lifecycle and never posts to Studio.
+const loadMethods = (() => {
+  const form = $("benchForm"),
+    inputs = $("benchInputs"),
+    packages = $("benchPackage"),
+    choices = $("benchChoices"),
+    status = $("benchStatus"),
+    submit = $("benchSubmit"),
+    download = $("benchDownload");
+  let catalog, loading = false;
+
+  function selected() {
+    return Array.from(choices.querySelectorAll("input:checked"), (item) => item.value);
+  }
+  function selectionChanged() {
+    const count = selected().length;
+    submit.disabled = !count || count > 8;
+    submit.textContent = count === 1 ? "Run method" : "Run comparison";
+    status.textContent = submit.disabled ? "Select between one and eight methods." : "";
+  }
+  function list() {
+    choices.replaceChildren();
+    catalog[packages.value].forEach(({ name, revision, description }, i) => {
+      const label = document.createElement("label"),
+        check = document.createElement("input");
+      check.type = "checkbox";
+      check.value = name;
+      check.checked = i < 3;
+      label.append(check);
+      labelled(label, name + " · v" + revision, description);
+      choices.append(label);
+    });
+    selectionChanged();
+  }
+  function display(result) {
+    const { runs, experiment_id, seed } = result;
+    const table = $("benchTable");
+    const metrics = new Set(runs.flatMap((run) => Object.keys(run.metrics)));
+    table.replaceChildren();
+    function row(label, values, heading = false) {
+      const tr = table.insertRow();
+      [label, ...values].forEach((value, index) => {
+        const cell = document.createElement(heading || !index ? "th" : "td");
+        if (heading || !index) cell.scope = heading ? "col" : "row";
+        cell.textContent = value;
+        tr.append(cell);
+      });
+    }
+    const number = (n) => Number.isFinite(n) ? String(Number(n.toPrecision(6))) : "—";
+    row("Metric", runs.map((run) => run.method), true);
+    for (const key of metrics) {
+      row(key.replaceAll("_", " "), runs.map((run) => number(run.metrics[key])));
+    }
+    row("Elapsed · ms", runs.map((run) => number(run.elapsed_ns / 1e6)));
+    $("benchSummary").textContent =
+      "Last result · " + result.package + " · Seed " + seed + " · " + experiment_id;
+    if (download.hasAttribute("href")) URL.revokeObjectURL(download.href);
+    const blob = new Blob([JSON.stringify(result, null, 2)], { type: "application/json" });
+    download.href = URL.createObjectURL(blob);
+    download.download = result.package + "-" + experiment_id + ".json";
+    $("benchResults").hidden = false;
+  }
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (inputs.disabled || submit.disabled) return;
+    const request = {
+      package: packages.value,
+      methods: selected(),
+      seed: $("benchSeed").valueAsNumber,
+    };
+    inputs.disabled = true;
+    status.textContent = "Running the selected methods…";
+    try {
+      display(await get("/api/methods", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Simulation": "1" },
+        body: JSON.stringify(request),
+        signal: AbortSignal.timeout(60000),
+      }));
+      status.textContent = "Comparison complete.";
+    } catch (error) {
+      status.textContent = error.name === "TimeoutError"
+        ? "Timed out waiting for results. Check the local worker before retrying."
+        : "Could not run these methods. Check the local worker and try again.";
+    } finally {
+      inputs.disabled = false;
+    }
+  };
+  packages.onchange = list;
+  choices.onchange = selectionChanged;
+  $("benchSeed").oninput = selectionChanged;
+  async function load() {
+    if (catalog || loading) return;
+    loading = true;
+    $("benchRetry").hidden = true;
+    status.textContent = "Loading installed methods…";
+    try {
+      const response = await get("/api/methods");
+      const names = Object.keys(response.packages).filter((key) => response.packages[key].length);
+      if (!names.length) throw new Error("No methods available");
+      names.sort();
+      packages.replaceChildren(...names.map((key) => new Option(key, key)));
+      catalog = response.packages;
+      list();
+      form.hidden = false;
+    } catch {
+      catalog = null;
+      status.textContent = "Local benchmarks unavailable. You can still compare recordings below.";
+      $("benchRetry").hidden = false;
+    } finally {
+      loading = false;
+    }
+  }
+  $("benchRetry").onclick = load;
+  return load;
+})();
 locate();
