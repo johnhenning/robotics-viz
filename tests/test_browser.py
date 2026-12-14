@@ -632,3 +632,78 @@ def test_body_controls(tmp_path: Path, width: int, heading: bool) -> None:
         finally:
             http.shutdown()
             worker.join()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_tqc_heading_ramp(tmp_path: Path, width: int) -> None:
+    api = pytest.importorskip("playwright.sync_api")
+
+    class Runner(Body):
+        def __init__(self, mode: str, seed: int, options: Record) -> None:
+            self.options = options
+
+        def step(self) -> Record:
+            frame = dict(super().step(), decision=self.options["policy"])
+            if "backend" in self.options:
+                frame["backend"] = self.options["backend"]
+            if frame["decision"] in ("tqc", "tqc-ramp"):
+                frame.update(
+                    actor_sha256="tqc-weights",
+                    revision="tqc-revision",
+                    episode_return=41,
+                    forward_m=2,
+                    lateral_m=-0.5,
+                    inference_ms=1,
+                )
+            return frame
+
+    library = Library(tmp_path)
+    session = Session(
+        lambda m, s: Body(),
+        library,
+        {"Mac mini": Runner, "Testbench": Runner},
+        ["tqc", "tqc-ramp", "ppo"],
+        body_controls=True,
+    )
+    session.reset("ant", 41)
+    with server(session, 0) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            url = f"http://127.0.0.1:{http.server_port}/control"
+            page.goto(url)
+            page.wait_for_selector('#details:has-text("C++")')
+            option = '#policy option[value="tqc-ramp"]'
+            assert page.is_disabled(option)
+            page.select_option("#environment", "humanoid")
+            assert page.input_value("#policy") == "tqc"
+            page.select_option("#policy", "tqc-ramp")
+            assert "Experimental" in page.inner_text("#policyInfo")
+            assert not page.is_visible("#effort")
+            for backend, label in (("cpp", "C++"), ("python", "Python")):
+                page.select_option("#bodyBackend", backend)
+                page.click("#load")
+                page.wait_for_selector(f'#details:has-text("Heading ramp"):has-text("{label}")')
+                assert session.options["backend"] == backend
+                assert session.options["policy"] == "tqc-ramp"
+                assert "200 steps" in page.inner_text("#context")
+                assert "-0.50" in page.inner_text("#details")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.select_option("#host", "Testbench")
+            assert page.is_disabled(option) and page.input_value("#policy") == "passive"
+            assert not page.is_disabled('#policy option[value="tqc"]')
+            saved = library.save("humanoid", 41, session.frames, "fixture", session.options)
+            page.goto(f"{url}#run={saved['id']}&frame=0")
+            page.reload()
+            page.wait_for_selector('body.recorded #details:has-text("Heading ramp")')
+            assert "200 steps" in page.inner_text("#context")
+            assert not errors
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()

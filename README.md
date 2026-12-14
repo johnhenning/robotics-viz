@@ -155,6 +155,13 @@ Use the Control page to inspect step count, return, forward displacement,
 inference time and model revision. The viewer does not load weights itself.
 See [the worker project](https://github.com/johnhenning/robotics-lab) for setup.
 
+With `body_controls=True`, the Mac mini can additionally advertise
+`tqc-ramp` alongside `tqc` in `policies`. Choose **TQC · Heading ramp** to
+test a gradual rotation of the Humanoid observation over the first 200
+environment steps. The experimental policy uses the same verified TQC
+weights. Compare signed lateral displacement, forward travel and falls
+against **TQC · Run** at the same seed. The original TQC remains the default.
+
 ### Registered depth playback
 
 The dataset player can orbit and zoom an optical-frame point cloud synchronized

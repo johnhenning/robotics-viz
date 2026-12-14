@@ -144,6 +144,8 @@ class Session:
         self.body_controls = body_controls
         self.supervision = supervision
         self.policies = [p for p in ("tqc", "ppo") if targets and p in (policies or [])]
+        if body_controls and "tqc" in self.policies and "tqc-ramp" in (policies or []):
+            self.policies.append("tqc-ramp")
         self._accepts_options = bool(targets)
         self.targets: dict[str, Target] = targets or {
             "Mac mini": lambda mode, seed, opts: factory(mode, seed)
@@ -174,7 +176,7 @@ class Session:
         body = self.body_controls and host == "Mac mini" and mode in BODIES
         allowed = ["passive", "wave", "pulse"]
         if mode == "humanoid":
-            allowed.extend(self.policies)
+            allowed.extend(p for p in self.policies if body or p != "tqc-ramp")
         if body and mode in ("ant", "swimmer"):
             allowed.append("gait")
         if body and mode == "ant" and self.heading_control:

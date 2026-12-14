@@ -80,7 +80,12 @@ function options() {
     ...(localBody() ? { backend: $("bodyBackend").value } : {}),
   };
 }
+const rampNote = "Experimental heading ramp. The same TQC weights receive a gradually rotated " +
+  "observation over the first 200 steps to reduce sideways drift.";
 function bodyPolicyNote(policy) {
+  if (policy === "tqc-ramp") return rampNote;
+  if (policy === "tqc") return "Cloud-Hanh TQC · deterministic running policy.";
+  if (policy === "ppo") return "Hwihwa-Lab PPO · early training checkpoint. Falls are common.";
   if (policy === "heading")
     return "Experimental Ant gait. Torso orientation and angular velocity correct heading. " +
       "Try 30% effort. Higher effort can increase sideways drift.";
@@ -88,7 +93,11 @@ function bodyPolicyNote(policy) {
     return "Experimental gait. High effort can make the simulated body unstable.";
   return "Open-loop signal. An unstable body may fall.";
 }
-const policyNames = { tqc: "TQC · Run", ppo: "PPO · Hugging Face" };
+const policyNames = {
+  tqc: "TQC · Run",
+  "tqc-ramp": "TQC · Heading ramp",
+  ppo: "PPO · Hugging Face",
+};
 function configure(state) {
   const selector = $("policy");
   for (const node of selector.querySelectorAll("[data-trained]")) node.remove();
@@ -400,7 +409,7 @@ function settings() {
   const heading = selector.querySelector('option[value="heading"]');
   heading.hidden = heading.disabled = !localBody() || !live?.heading_control || draftMode() !== "ant";
   for (const option of selector.querySelectorAll("[data-trained]"))
-    option.disabled = option.hidden = !humanoid;
+    option.disabled = option.hidden = !humanoid || (option.value === "tqc-ramp" && !localBody());
   if (selector.selectedOptions[0]?.disabled) selector.value = "passive";
   const learned = !!policyNames[selector.value];
   const label = $("policyLabel");
@@ -409,12 +418,8 @@ function settings() {
   if (!humanoid && label.parentElement !== $("bodyOptions"))
     $("bodyOptions").insertBefore(label, $("effort").parentElement);
   $("effort").parentElement.hidden = learned;
-  $("policyInfo").textContent = learned
-    ? (selector.value === "tqc"
-        ? "Cloud-Hanh TQC · deterministic running policy."
-        : "Hwihwa-Lab PPO · early training checkpoint. Falls are common.") +
-      " The policy uses feedback from 348 observations to control 17 joints."
-    : bodyPolicyNote(selector.value);
+  $("policyInfo").textContent = bodyPolicyNote(selector.value) +
+    (learned ? " The policy uses feedback from 348 observations to control 17 joints." : "");
   $("navOptions").hidden = $("modes").hidden = isBody;
   $("bodyOptions").hidden = !isBody;
   $("settingTitle").textContent = isBody ? "Actuation" : "Scenario";
@@ -1451,7 +1456,8 @@ function inspectFrame(f) {
             Revision: f.revision.slice(0, 10),
           },
           ["Forward displacement · m", (g) => g.forward_m],
-          "One observation and action per Gymnasium step. Each displayed tick includes up to two steps.",
+          (f.decision === "tqc-ramp" ? rampNote + " " : "") +
+            "One observation and action per Gymnasium step. Each displayed tick includes up to two steps.",
         );
       return show(
         f.body ? (f.decision === "heading" ? "Ant heading feedback" : "Open-loop actuation")
