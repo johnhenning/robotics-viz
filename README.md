@@ -89,6 +89,24 @@ The outlined square marks the prior pallet position. Forecast dots represent
 tracked objects at future horizons. Tick compute excludes network and drawing
 time. Control requests are limited to the simulated episode.
 
+### Self-driving scenes
+
+Pass `driving=True` with an installed local **Mac mini** worker to enable
+`city`, `highway`, `merge`, `crosswalk` and `braking`. Other targets and old
+two-argument factories remain unchanged. Choose a driver (`normal` or
+`cautious`) and traffic (`standard` or `busy`), then load the seeded run.
+Use Top or 3D and toggle Route, Forecasts and Labels. The blue ego vehicle
+follows the green path. Dotted projections use constant velocity over 1.5 s.
+
+The worker sends one `road` snapshot per 30 Hz tick, from tick 0 through
+goal, collision or tick 590. Each snapshot confirms the configured mode,
+profile, traffic and C++ backend. Actor centres and path points use metres
+in a local XY frame, yaw and steering use radians, and speed uses m/s.
+The browser converts speed to km/h in Telemetry. Control shows commands
+for the next interval. Perception uses ideal simulated tracks. SLAM, belief
+updates and manual cart interventions are unavailable for these scenes.
+Recordings preserve each snapshot for replay without a live driving worker.
+
 ### Execution targets and sensor previews
 
 Supply a trusted mapping of display names to factories via `targets` to

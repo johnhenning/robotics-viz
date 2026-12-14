@@ -1557,3 +1557,19 @@ body.expanded {
     letter-spacing: 1px;
   }
 }
+
+/* Keep the road and playback controls together above the fold on phones. */
+#studio.roadScene {
+  display: flex;
+  flex-direction: column;
+}
+.roadScene #inspector {
+  order: 1;
+  margin-top: 16px;
+}
+.roadScene #methodBench {
+  order: 2;
+}
+.roadScene footer {
+  order: 3;
+}

@@ -130,7 +130,9 @@ def test_proxy_mount_stream_and_saved_run(tmp_path: Path) -> None:
             assert len(PAGES) == 12
             for page in PAGES:
                 assert request("/" + page) == request("/")
-            assert b"EventSource" in request("/studio.js")
+            bundle = request("/studio.js")
+            assert bundle.startswith(b'"use strict";')
+            assert bundle.index(b"function drawRoad(") < bundle.index(b"EventSource")
             assert b"@media" in request("/studio.css")
             stream.request("GET", "/api/live", headers=headers)
             response = stream.getresponse()
@@ -896,3 +898,219 @@ def test_disturbance_timing_and_offset(tmp_path: Path) -> None:
     assert lib.read(meta["id"])["frames"][-1]["payload_offset_m"] == 0.05
     s.reset("humanoid", 41, "Testbench")
     assert s.options == DEFAULTS
+
+
+class RoadWorker(Fixture):
+    """Mock an options-aware worker that reuses its geometry buffer."""
+
+    def __init__(self, mode: str, seed: int, options: Record) -> None:
+        super().__init__(mode, seed)
+        self.closed = False
+        self.mode, self.options = mode, options
+        self.ego: Record = dict(
+            id="ego", kind="ego", speed=2, length=4, width=2, x=0, y=-1.8, yaw=0
+        )
+
+    def close(self) -> None:
+        self.closed = True
+
+    def intervene(self, command: str) -> None:
+        raise AssertionError("A driving command reached a cart intervention hook")
+
+    def step(self) -> Record:
+        if "profile" not in self.options:
+            return dict(super().step(), decision=self.options["policy"], **self.options)
+        i = self.i
+        self.i += 1
+        self.ego["x"] = i / 15
+        road = dict(
+            mode=self.mode,
+            **self.options,
+            signal="green" if self.mode == "city" else "none",
+            ego=self.ego,
+            actors=[dict(self.ego, id="other", kind="car", x=18)],
+            goal_x=60,
+            accel=0,
+            steering=0,
+            target_speed=2,
+            path=[[self.ego["x"], -1.8], [60, -1.8]] if i < 590 else [],
+        )
+        return dict(
+            road=road,
+            backend="cpp",
+            decision="follow",
+            clearance=8.0,
+            tick=i,
+            limit=590,
+            t=i / 30,
+            dt=1 / 30,
+            ms=0.3,
+            done="timeout" if i == 590 else None,
+        )
+
+
+def test_driving_opt_in_and_transitions(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS, DRIVING
+
+    library = Library(tmp_path)
+    targets: dict[str, Target] = {"Mac mini": RoadWorker, "Testbench": RoadWorker}
+    remote: dict[str, Target] = {"Testbench": RoadWorker}
+    for unsupported in (None, remote):
+        with pytest.raises(ValueError, match="Mac mini"):
+            Session(Fixture, library, unsupported, driving=True)
+    legacy = Session(Fixture, library, targets)
+    assert legacy.state()["driving"] is False
+    assert not set(DRIVING).intersection(legacy.environments)
+    with pytest.raises(ValueError):
+        legacy.reset("city", 4)
+    session = Session(Fixture, library, targets, driving=True, body_controls=True)
+    assert session.state()["driving"] is True
+    assert session.environments == legacy.environments + (
+        "city",
+        "highway",
+        "merge",
+        "crosswalk",
+        "braking",
+    )
+    defaults = {"profile": "normal", "traffic": "standard"}
+    selected = {"profile": "cautious", "traffic": "busy"}
+    for mode in DRIVING:
+        session.reset(mode, 999999)
+        assert session.options == defaults
+        session.reset(mode, 0, options=selected)
+        session.reset(mode, 1)
+        assert session.options == selected
+        road = session.state()["frame"]["road"]
+        assert (road["mode"], road["profile"], road["traffic"]) == (mode, "cautious", "busy")
+    original = session.state()
+    for bad in (
+        {},
+        {"traffic": "busy"},
+        {"profile": "normal"},
+        DEFAULTS,
+        dict(selected, impulse_y=15),
+        dict(selected, backend="cpp"),
+        dict(selected, profile="fast"),
+        dict(selected, traffic=False),
+        dict(selected, traffic=["busy"]),
+    ):
+        with pytest.raises(ValueError):
+            session.reset("merge", 1, options=bad)
+    for target in ("Testbench", "other"):
+        with pytest.raises(ValueError):
+            session.reset("city", 1, target)
+    with pytest.raises(ValueError):
+        session.reset("crossing", 1, options=selected)
+    with pytest.raises(ValueError, match="interventions"):
+        session.command(dict(op="intervene", command="east", generation=session.generation))
+    assert session.state() == original
+    session.reset("crossing", 2)
+    assert session.options == DEFAULTS
+    session.reset("merge", 3)
+    session.reset("ant", 4)
+    assert session.options == dict(DEFAULTS, backend="cpp")
+    session.reset("highway", 5)
+    assert session.options == defaults
+    session.reset("traffic", 6, "Testbench")
+    assert session.options == DEFAULTS
+
+
+def test_driving_worker_contract_and_recovery(tmp_path: Path) -> None:
+    class BadWorker(RoadWorker):
+        def step(self) -> Record:
+            f = super().step()
+            if self.i == fault_at:
+                section = {
+                    "frame": f,
+                    "road": f["road"],
+                    "ego": f["road"]["ego"],
+                    "actor": f["road"]["actors"][0],
+                }
+                section[area][field] = value
+            return f
+
+    session = Session(Fixture, Library(tmp_path), {"Mac mini": RoadWorker}, driving=True)
+    session.reset("city", 2)
+    active = session.episode
+    original = session.state()
+    session.targets["Mac mini"] = BadWorker
+    fault_at = 1
+    for area, field, value in (
+        ("frame", "road", None),
+        ("frame", "tick", True),
+        ("frame", "tick", 1),
+        ("frame", "t", 1.0),
+        ("frame", "limit", 591),
+        ("frame", "dt", 0.04),
+        ("frame", "backend", "python"),
+        ("frame", "decision", None),
+        ("frame", "done", "terminated"),
+        ("frame", "done", "timeout"),
+        ("frame", "ms", -1),
+        ("frame", "clearance", float("nan")),
+        ("road", "mode", "merge"),
+        ("road", "traffic", "busy"),
+        ("road", "profile", "cautious"),
+        ("road", "signal", "go"),
+        ("road", "path", []),
+        ("road", "path", [[1]]),
+        ("road", "path", [[1, float("inf")]]),
+        ("road", "actors", {}),
+        ("road", "actors", [None]),
+        ("road", "target_speed", -1),
+        ("road", "accel", True),
+        ("road", "steering", float("-inf")),
+        ("road", "goal_x", None),
+        ("ego", "kind", "car"),
+        ("ego", "speed", -2),
+        ("actor", "id", "ego"),
+        ("actor", "id", 0),
+        ("actor", "kind", "ego"),
+        ("actor", "width", 0),
+        ("actor", "length", True),
+        ("actor", "x", "0"),
+        ("actor", "yaw", float("nan")),
+    ):
+        with pytest.raises(RuntimeError, match="driving"):
+            session.reset("city", 3)
+        assert session.state() == original and session.episode is active
+    assert isinstance(active, RoadWorker) and not active.closed
+    fault_at = 2
+    area, field, value = "road", "traffic", "busy"
+    session.reset("city", 4)
+    assert active.closed
+    before = session.sequence
+    with pytest.raises(RuntimeError, match="confirm driving"):
+        session.command(dict(op="step", generation=session.generation))
+    assert session.error and not session.running and len(session.frames) == 1
+    assert session.sequence == before + 1
+    assert session.frames[0]["road"]["ego"]["x"] == 0
+    session.reset("traffic", 5)
+    assert not session.error
+
+
+def test_driving_clock_and_recordings(tmp_path: Path) -> None:
+    session = Session(Fixture, Library(tmp_path), {"Mac mini": RoadWorker}, driving=True)
+    session.reset("braking", 41, options=dict(profile="cautious", traffic="standard"))
+    generation = session.generation
+    session.command(dict(op="step", generation=generation))
+    early = session.command(dict(op="save", generation=generation))
+    session.command(dict(op="speed", generation=generation, speed=2))
+    session.command(dict(op="start", generation=generation))
+    for _ in range(589):
+        session.advance()
+    assert not session.running and not session.error
+    with pytest.raises(ValueError):
+        session.command(dict(op="step", generation=generation))
+    final = session.command(dict(op="save", generation=generation))
+    assert session.library.read(early["id"])["frames"] == session.frames[:2]
+    assert final["options"] == session.options and final["source"] == "Mac mini"
+    assert final["count"] == 591 and final["outcome"] == "timeout"
+    assert final["run_id"] == early["run_id"]
+    frames = session.library.read(final["id"])["frames"]
+    assert [f["road"]["ego"]["x"] for f in frames] == [i / 15 for i in range(591)]
+    assert [f["tick"] for f in frames] == list(range(591))
+    assert frames[-1]["road"]["path"] == []
+    assert session.library.catalog() == [final, early]
+    with pytest.raises(ValueError):
+        session.library.save("city", 0, frames + [frames[-1]] * 10, "Mac mini")

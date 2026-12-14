@@ -23,6 +23,13 @@ from .warehouse import WORKFLOW, MethodOptions, check_audit, method_catalog
 Record = dict[str, Any]
 MODES = ("crossing", "original", "traffic", "changed")
 BODIES = ("humanoid", "ant", "swimmer")
+DRIVING = ("city", "highway", "merge", "crosswalk", "braking")
+ROAD_DEFAULTS = {"profile": "normal", "traffic": "standard"}
+ROAD_LIMIT = 590
+ROAD_FIELDS = frozenset(
+    "mode profile traffic signal goal_x ego actors path accel steering target_speed".split()
+)
+ACTOR_FIELDS = frozenset("id kind x y yaw speed length width".split())
 PAGES = frozenset(
     "simulation slam perception prediction belief reasoning planning control runtime datasets benchmarks compute".split()
 )
@@ -78,7 +85,7 @@ class Library:
     def save(
         self, mode: str, seed: int, frames: list[Record], source: str, options: Record | None = None
     ) -> Record:
-        if mode not in MODES + BODIES or not 1 <= len(frames) <= 600:
+        if mode not in MODES + BODIES + DRIVING or not 1 <= len(frames) <= 600:
             raise ValueError("Invalid episode")
         key = secrets.token_hex(12)
         meta = dict(
@@ -120,7 +127,80 @@ OFFSETS = (0.0, -0.05, -0.02, 0.02, 0.05)
 PUSH_STEPS = (40, 20, 55, 70, 80, 95, 100)
 
 
+def _finite(value: object) -> bool:
+    try:
+        return (
+            isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+        )
+    except OverflowError:
+        return False
+
+
+def _check_road(frame: Record, mode: str, options: Record, tick: int) -> None:
+    """Confirm the requested scene and the 30 Hz clock before publishing geometry."""
+    road = frame.get("road")
+    if (
+        not isinstance(road, dict)
+        or road.keys() != ROAD_FIELDS
+        or road.get("mode") != mode
+        or any(road.get(k) != v for k, v in options.items())
+        or frame.get("backend") != "cpp"
+    ):
+        raise RuntimeError("Worker did not confirm driving settings")
+    if (
+        frame.keys() - {"stamp_ns"}
+        != {"road", "backend", "tick", "t", "dt", "limit", "ms", "clearance", "decision", "done"}
+        or ("stamp_ns" in frame and type(frame["stamp_ns"]) is not int)
+        or type(frame.get("tick")) is not int
+        or frame["tick"] != tick
+        or type(frame.get("limit")) is not int
+        or frame["limit"] != ROAD_LIMIT
+        or tick > ROAD_LIMIT
+        or frame["done"] not in (None, "collision", "goal", "timeout")
+        or (tick == ROAD_LIMIT and not frame["done"])
+        or (tick < ROAD_LIMIT and frame["done"] == "timeout")
+        or not all(_finite(frame.get(k)) for k in ("dt", "t", "ms", "clearance"))
+        or not math.isclose(frame["dt"], 1 / 30)
+        or not math.isclose(frame["t"], tick / 30, abs_tol=1e-9)
+        or frame["ms"] < 0
+        or not isinstance(frame.get("decision"), str)
+        or not frame["decision"].strip()
+        or road.get("signal") not in ("red", "green", "amber", "none")
+        or not all(_finite(road.get(k)) for k in ("goal_x", "accel", "steering", "target_speed"))
+        or road["target_speed"] < 0
+    ):
+        raise RuntimeError("Invalid driving telemetry")
+    path = road.get("path")
+    actors = road.get("actors")
+    if (
+        not isinstance(actors, list)
+        or not isinstance(path, list)
+        or (not path and not frame["done"])
+        or any(not isinstance(p, list) or len(p) != 2 or not all(map(_finite, p)) for p in path)
+    ):
+        raise RuntimeError("Invalid driving geometry")
+    ids: set[str] = set()
+    for i, actor in enumerate([road.get("ego"), *actors]):
+        kinds = ("car", "truck", "person") if i else ("ego",)
+        if (
+            not isinstance(actor, dict)
+            or actor.keys() != ACTOR_FIELDS
+            or actor.get("kind") not in kinds
+            or not isinstance(actor.get("id"), str)
+            or not actor["id"].strip()
+            or actor["id"] in ids
+            or not all(_finite(actor.get(k)) for k in ("x", "y", "yaw", "speed", "width", "length"))
+            or actor["speed"] < 0
+            or actor["width"] <= 0
+            or actor["length"] <= 0
+        ):
+            raise RuntimeError("Invalid driving actor")
+        ids.add(actor["id"])
+
+
 def _check_frame(frame: Record, options: Record, previous_steps: int = 0) -> None:
+    if "road" in frame:
+        raise RuntimeError("Unexpected driving frame")
     check_audit(frame, options)
     if "backend" in options and "safety" not in options:
         if frame.get("backend") != options["backend"] or frame.get("decision") != options["policy"]:
@@ -183,6 +263,7 @@ class Session:
         body_trials: bool = False,
         locomotion: bool = False,
         disturbances: bool = False,
+        driving: bool = False,
         warehouse_methods: MethodOptions | None = None,
     ) -> None:
         if warehouse_methods and not supervision:
@@ -200,6 +281,9 @@ class Session:
             raise ValueError("Locomotion requires body trials")
         if disturbances and not body_trials:
             raise ValueError("Disturbances require body trials")
+        if driving and (not targets or "Mac mini" not in targets):
+            raise ValueError("Driving requires an options-aware Mac mini target")
+        self.driving = driving
         self.disturbances = disturbances
         self.locomotion = locomotion
         self.traction = locomotion and "traction" in (policies or [])
@@ -219,7 +303,9 @@ class Session:
         self.targets: dict[str, Target] = targets or {
             "Mac mini": lambda mode, seed, opts: factory(mode, seed)
         }
-        self.environments = MODES + BODIES if targets else MODES
+        self.environments: tuple[str, ...] = MODES + BODIES if targets else MODES
+        if driving:
+            self.environments += DRIVING
         self.target = next(iter(self.targets))
         self.options = DEFAULTS.copy()
         self.library = library
@@ -235,12 +321,21 @@ class Session:
         self.seed = 41
         self.reset(self.mode, self.seed)
 
-    def reset(
-        self, mode: str, seed: int, target: str | None = None, options: Record | None = None
-    ) -> None:
-        if mode not in self.environments or type(seed) is not int or not 0 <= seed <= 999999:
-            raise ValueError("Invalid scenario")
-        host = self.target if target is None else target
+    def _options(self, mode: str, host: str, options: Record | None) -> Record:
+        if not isinstance(host, str) or host not in self.targets:
+            raise ValueError("Invalid execution target or options")
+        if mode in DRIVING:
+            if options is None:
+                options = self.options if self.mode == mode else ROAD_DEFAULTS
+            if (
+                host != "Mac mini"
+                or not isinstance(options, dict)
+                or options.keys() != ROAD_DEFAULTS.keys()
+                or options["profile"] not in ("normal", "cautious")
+                or options["traffic"] not in ("standard", "busy")
+            ):
+                raise ValueError("Invalid driving target or options")
+            return options.copy()
         local = self.supervision and host == "Mac mini" and mode in MODES
         body = self.body_controls and host == "Mac mini" and mode in BODIES
         trials = body and self.body_trials and mode in ("ant", "humanoid")
@@ -266,7 +361,7 @@ class Session:
             allowed.append("heading")
         opts = options
         if opts is None:
-            opts = self.options.copy()
+            opts = DEFAULTS.copy() if self.mode in DRIVING else self.options.copy()
             for key in TRIAL_SETTINGS.keys() - fields:
                 opts.pop(key, None)
             if not adjustable:
@@ -286,21 +381,13 @@ class Session:
             if not heavier_load and opts.get("payload") in HUMANOID_PAYLOADS:
                 opts["payload"] = TRIAL_SETTINGS["payload"][0]
         methods = self.warehouse_methods if local else {}
-        if (
-            not isinstance(host, str)
-            or host not in self.targets
-            or not isinstance(opts, dict)
-            or opts.keys()
-            - methods.keys()
-            - fields
-            - (extras if adjustable else set())
-            - ({"backend"} if body else set())
-            not in (
-                DEFAULTS.keys(),
-                DEFAULTS.keys() - {"guidance"},
-                DEFAULTS.keys() - EXPERIMENT.keys(),
-                DEFAULTS.keys() | WORKFLOW.keys() if local else DEFAULTS.keys(),
-            )
+        if not isinstance(opts, dict) or opts.keys() - methods.keys() - fields - (
+            extras if adjustable else set()
+        ) - ({"backend"} if body else set()) not in (
+            DEFAULTS.keys(),
+            DEFAULTS.keys() - {"guidance"},
+            DEFAULTS.keys() - EXPERIMENT.keys(),
+            DEFAULTS.keys() | WORKFLOW.keys() if local else DEFAULTS.keys(),
         ):
             raise ValueError("Invalid execution target or options")
         opts = {**EXPERIMENT, **opts}
@@ -364,17 +451,37 @@ class Session:
         ):
             if type(opts[key]) not in (int, float) or opts[key] not in values:
                 raise ValueError("Invalid scenario setting")
-        learned = mode == "humanoid" and opts["policy"] in self.policies
         if opts["policy"] not in allowed:
             raise ValueError("Invalid control signal")
         if not self._accepts_options and opts != DEFAULTS:
             raise ValueError("The two-argument factory cannot apply custom options")
         opts["delay"] = int(opts["delay"])
+        return opts
+
+    @staticmethod
+    def _next_frame(episode: Episode, mode: str, options: Record, history: list[Record]) -> Record:
+        frame = episode.step()
+        if not isinstance(frame, dict):
+            raise RuntimeError("Invalid simulation frame")
+        if mode in DRIVING:
+            _check_road(frame, mode, options, len(history))
+            # A worker may reuse the same actor and waypoint buffers on later ticks.
+            return deepcopy(frame)
+        _check_frame(frame, options, history[-1].get("steps", 0) if history else 0)
+        return frame
+
+    def reset(
+        self, mode: str, seed: int, target: str | None = None, options: Record | None = None
+    ) -> None:
+        if mode not in self.environments or type(seed) is not int or not 0 <= seed <= 999999:
+            raise ValueError("Invalid scenario")
+        host = self.target if target is None else target
+        opts = self._options(mode, host, options)
+        learned = mode == "humanoid" and opts["policy"] in self.policies
         episode = self.targets[host](mode, seed, opts.copy())
         try:
-            first = episode.step()
-            _check_frame(first, opts)
-            if opts["guidance"] == "interactive" and first.get("guidance") != "interactive":
+            first = self._next_frame(episode, mode, opts, [])
+            if opts.get("guidance") == "interactive" and first.get("guidance") != "interactive":
                 raise RuntimeError("Target lacks interactive guidance")
             if learned and (
                 first.get("decision") != opts["policy"] or not first.get("actor_sha256")
@@ -400,8 +507,8 @@ class Session:
         try:
             start = time.monotonic()
             cpu = time.process_time()
-            frame: Record = dict(self.episode.step(), run_id=self.run_id)
-            _check_frame(frame, self.options, self.frames[-1].get("steps", 0))
+            snapshot = self._next_frame(self.episode, self.mode, self.options, self.frames)
+            frame: Record = dict(snapshot, run_id=self.run_id)
             frame["server_cpu_ms"] = (time.process_time() - cpu) * 1000
             frame["server_step_ms"] = (time.monotonic() - start) * 1000
             if hasattr(os, "getloadavg"):
@@ -431,6 +538,7 @@ class Session:
                 body_trials=self.body_trials,
                 locomotion=self.locomotion,
                 disturbances=self.disturbances,
+                driving=self.driving,
                 traction=self.traction,
                 warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
@@ -451,6 +559,8 @@ class Session:
             raise ValueError("Reset the episode first")
         try:
             if req["op"] == "intervene":
+                if self.mode in DRIVING:
+                    raise ValueError("Driving does not support interventions")
                 change = getattr(self.episode, "intervene", None)
                 if not change or not isinstance(req.get("command"), str):
                     raise ValueError("Pause a local cart first")
@@ -676,6 +786,12 @@ def server(
             if path in assets:
                 filename, kind = assets[path]
                 data = (static / filename).read_bytes()
+                if path == "/studio.js":
+                    strict = b'"use strict";'
+                    renderer = (static / "driving.js").read_bytes()
+                    data = b"\n".join(
+                        (strict, renderer.removeprefix(strict), data.removeprefix(strict))
+                    )
                 # Serve strips the path prefix, even for requests without a trailing slash.
                 if path == "/" and mount and self.headers.get("Tailscale-User-Login"):
                     data = data.replace(b'"/studio.', b'"' + mount.encode() + b"/studio.")
@@ -776,6 +892,7 @@ def serve(
     body_trials: bool = False,
     locomotion: bool = False,
     disturbances: bool = False,
+    driving: bool = False,
     warehouse_methods: MethodOptions | None = None,
 ) -> None:
     session = Session(
@@ -789,6 +906,7 @@ def serve(
         body_trials=body_trials,
         locomotion=locomotion,
         disturbances=disturbances,
+        driving=driving,
         warehouse_methods=warehouse_methods,
     )
     with server(

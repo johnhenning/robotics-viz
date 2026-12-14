@@ -1,7 +1,16 @@
 "use strict";
 const base = new URL(".", document.currentScript.src).pathname.slice(0, -1);
 const $ = (id) => document.getElementById(id);
+const drives = {
+  city: ["City intersection", "Watch for crossing traffic and people still in the crosswalk when the light changes."],
+  highway: ["Highway traffic", "Follow a slower vehicle and look for a gap to pass in the next lane."],
+  merge: ["On-ramp merge", "Match highway traffic and enter the right lane from the ramp."],
+  crosswalk: ["Pedestrian crossing", "Yield to people crossing a two-way street without a signal."],
+  braking: ["Sudden braking", "Follow the lead vehicle as it brakes sharply and accelerates again."],
+};
+const driving = (mode) => Object.hasOwn(drives, mode);
 const modes = {
+  ...drives,
   humanoid: ["Humanoid-v5", "Locomotion"],
   ant: ["Ant-v5", "Quadruped"],
   swimmer: ["Swimmer-v5", "Planar swimmer"],
@@ -10,7 +19,7 @@ const modes = {
   traffic: ["Crossing traffic", "Original layout + agent"],
   changed: ["Moved pallet", "Changed layout only"],
 };
-const outcomes = { goal: "Goal reached", contact: "Contact", timeout: "Time limit" };
+const outcomes = { goal: "Goal reached", contact: "Contact", collision: "Collision", timeout: "Time limit" };
 let live,
   connected = false,
   pending = false,
@@ -51,7 +60,8 @@ const defaults = {
   guidance: "local",
 };
 const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
-const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
+const warehouse = (mode) => !bodies.includes(mode) && !driving(mode);
+const localCart = () => $("host").value === "Mac mini" && warehouse(draftMode());
 const localBody = () =>
   live?.body_controls && $("host").value === "Mac mini" && bodies.includes(draftMode());
 const locomotionPolicies = ["tqc-track", "tqc-load", "tqc-identify"];
@@ -64,6 +74,7 @@ let warehouseDraft = {};
 for (const button of $("jog").querySelectorAll("button"))
   button.onclick = () => control("intervene", { command: button.dataset.act });
 function options() {
+  if (driving(draftMode())) return {profile: $("profile").value, traffic: $("density").value};
   return {
     ...(workflow()
       ? { ...warehouseDraft, reasoning: $("reasoning").value, safety: $("safety").value }
@@ -153,10 +164,13 @@ function configure(state) {
   $("host").value = state.target;
   $("host").disabled = state.targets.length === 1;
   $("environment").replaceChildren(new Option("Warehouse", "warehouse"));
-  for (const id of bodies)
+  for (const id of [...bodies, ...Object.keys(drives)])
     if (state.environments.includes(id)) $("environment").add(new Option(modes[id][0], id));
-  $("environment").value = bodies.includes(state.mode) ? state.mode : "warehouse";
-  for (const id of choices) $(id).value = String(state.options[id]);
+  $("environment").value = warehouse(state.mode) ? "warehouse" : state.mode;
+  $("profile").value = state.options.profile ?? "normal";
+  $("density").value = state.options.traffic ?? "standard";
+  const initial = { ...defaults, goal: 0, cap: 1.05, effort: 0.3, policy: "passive" };
+  for (const id of choices) $(id).value = String(state.options[id] ?? initial[id]);
   $("reasoning").value = state.options.reasoning ?? "baseline";
   $("safety").value = state.options.safety ?? "supervised";
   const body = bodies.includes(state.mode);
@@ -169,19 +183,35 @@ function configure(state) {
 }
 function draftMode() {
   if ($("environment").value !== "warehouse") return $("environment").value;
-  return bodies.includes(selected) ? "crossing" : selected;
+  return warehouse(selected) ? selected : "crossing";
 }
-for (const id of ["host", "reasoning", "safety", "bodyBackend", ...choices, ...Object.keys(trialDefaults)])
+for (const id of ["host", "profile", "density", "reasoning", "safety", "bodyBackend", ...choices, ...Object.keys(trialDefaults)])
   $(id).onchange = settings;
 $("environment").onchange = () => {
+  if (driving(draftMode())) $("host").value = "Mac mini";
   if (draftMode() === "humanoid" && live?.policies?.includes("tqc")) $("policy").value = "tqc";
   settings();
 };
 $("load").onclick = () => reset(draftMode(), $("seed").valueAsNumber, false, true);
-function setupTelemetry(body) {
+const cartDescription = $("scene").getAttribute("aria-label");
+function setupTelemetry(body, road) {
   document.querySelector(".display").hidden = body;
-  document.querySelector(".legend").hidden = body;
-  const names = body
+  $("cartLegend").hidden = body || !!road;
+  $("roadLegend").hidden = !road;
+  $("studio").classList.toggle("roadScene", !!road && (!page || page === "simulation"));
+  if (road) {
+    const keys = $("roadLegend").children;
+    keys[1].hidden = !$("route").checked;
+    keys[2].hidden = !$("forecast").checked;
+    keys[3].hidden = !road.actors.some((a) => a.kind === "person");
+  }
+  $("rays").parentElement.hidden = $("prior").parentElement.hidden = !!road;
+  $("roadLabels").parentElement.hidden = !road;
+  $("scene").setAttribute("aria-label", road ? modes[road.mode][0] + " · simulated ego car and traffic"
+    : body ? "Simulated articulated body" : cartDescription);
+  const names = road
+    ? [["Ego speed", "km/h"], ["Clearance", "m"], ["Acceleration", "m/s²"]]
+    : body
     ? [
         ["Body height", "m"],
         ["Contacts", ""],
@@ -337,7 +367,7 @@ async function showDatasets() {
   }
 }
 for (const [id, [name, description]] of Object.entries(modes)) {
-  if (bodies.includes(id)) continue;
+  if (!warehouse(id)) continue;
   const b = document.createElement("button");
   b.dataset.mode = id;
   const moved = id === "crossing" || id === "changed";
@@ -422,7 +452,7 @@ function warehouseControls() {
     const choice = [...select.options].find((option) => option.value === live.options[key]);
     if (choice) active.push(choice.text);
   }
-  $("currentMethods").textContent = live.target === "Mac mini" && !bodies.includes(live.mode)
+  $("currentMethods").textContent = live.target === "Mac mini" && warehouse(live.mode)
     ? "Active · " + (live.options.backend && !keys.includes("backend")
       ? methodNames.get(live.options.backend) + " / " : "") + active.join(" / ")
     : "Load the local warehouse to activate";
@@ -494,9 +524,14 @@ function settings() {
     (["tqc-load", "tqc-identify"].includes(selector.value)
       ? " The worker reconstructs the actor inputs from 45 state values and its previous command."
       : learned ? " The policy uses feedback from 348 observations to control 17 joints." : "");
-  $("navOptions").hidden = $("modes").hidden = isBody;
+  const road = driving(draftMode());
+  $("host").disabled = road || !live || live.targets.length === 1;
+  $("roadOptions").hidden = !road;
+  if (road) $("roadNote").textContent = modes[draftMode()][1] +
+    " Cautious uses a lower cruising speed and a larger following gap.";
+  $("navOptions").hidden = $("modes").hidden = isBody || road;
   $("bodyOptions").hidden = !isBody;
-  $("settingTitle").textContent = isBody ? "Actuation" : "Scenario";
+  $("settingTitle").textContent = road ? "Self-driving" : isBody ? "Actuation" : "Scenario";
   for (const b of $("modes").children) pressed(b, b.dataset.mode === draftMode());
   $("load").disabled = $("apply").disabled =
     !live ||
@@ -520,16 +555,17 @@ function paint() {
   const running = replay ? playing : live.running;
   const fault = !replay && live.error;
   const body = !!frame.segments;
-  const last = replay ? replay.frames.length - 1 : body ? (frame.limit ?? 450) : 540;
+  const road = frame.road;
+  const last = replay ? replay.frames.length - 1 : body || road ? (frame.limit ?? 450) : 540;
   const ended = replay ? index === last : !!frame.done;
   const mode = record?.mode ?? live.mode;
   const disabled = !replay && (!connected || pending);
   $("jog").disabled =
-    disabled || running || ended || !!fault || body || !!replay || live.target !== "Mac mini";
+    disabled || running || ended || !!fault || body || !!road || !!replay || live.target !== "Mac mini";
   inspectFrame(frame);
   $("title").textContent = pages[page];
-  setupTelemetry(body);
-  $("timing").textContent = body
+  setupTelemetry(body, road);
+  $("timing").textContent = road ? "30 Hz · Synthetic traffic · Kinematic bicycle" : body
     ? "Gymnasium · " + (frame.dt * 1000).toFixed(1) + " ms / tick"
     : "30 Hz simulation · 300 Hz physics";
   $("subtitle").textContent = record
@@ -553,7 +589,7 @@ function paint() {
   $("timeline").value = record ? index : frame.tick;
   $("total").textContent = record
     ? record.duration.toFixed(2) + " s"
-    : body
+    : body || road
       ? ((frame.limit ?? 450) * frame.dt).toFixed(1) + " s"
       : "18 s";
   $("frame").textContent = "Frame " + frame.tick;
@@ -581,16 +617,19 @@ function paint() {
   $("decision").textContent = frame.actor_sha256
     ? frame.decision.toUpperCase()
     : frame.decision.charAt(0).toUpperCase() + frame.decision.slice(1);
-  $("velocity").textContent = body
+  $("velocity").textContent = road ? (3.6 * road.ego.speed).toFixed(1) : body
     ? frame.body[2].toFixed(2)
     : Math.hypot(...frame.action).toFixed(2);
   $("clearance").textContent = body ? String(frame.contacts) : frame.clearance.toFixed(2);
-  $("error").textContent = body ? frame.reward.toFixed(2) : (frame.error * 100).toFixed(2);
+  $("error").textContent = road ? road.accel.toFixed(2) : body ? frame.reward.toFixed(2) : (frame.error * 100).toFixed(2);
   $("latency").textContent = frame.ms.toFixed(2);
   $("source").textContent =
     (record ? record.source + " replay" : live.target + " live") +
-    " · MuJoCo · Seed " +
+    (road ? " · C++ road simulation · Seed " : " · MuJoCo · Seed ") +
     (record?.seed ?? live.seed);
+  if (road) return drawRoad($("scene"), frame, $("flat").getAttribute("aria-pressed") === "true", {
+    path: $("route").checked, forecasts: $("forecast").checked, labels: $("roadLabels").checked,
+  });
   if (body) return drawBody(frame, mode);
   draw(frame, record ? replay.frames.slice(0, index + 1).map((f) => f.cart) : trail);
 }
@@ -604,8 +643,8 @@ function update(state) {
     trail = [];
     observed = [];
   }
-  if (!live || state.frame.tick !== live.frame.tick || !trail.length) {
-    trail.push(state.frame.cart ?? state.frame.body);
+  if (!live || state.frame.tick !== live.frame.tick || !observed.length) {
+    if (state.frame.cart) trail.push(state.frame.cart);
     observed.push(state.frame);
   }
   live = state;
@@ -765,6 +804,7 @@ function list() {
     labelled(
       b,
       modes[r.mode][0] +
+        (driving(r.mode) && r.options?.profile ? " · " + r.options.profile + " · " + r.options.traffic : "") +
         (policyNames[r.options?.policy] ? " · " + r.options.policy.toUpperCase() : "") +
         (r.options?.safety ? " · " + r.options.reasoning + " · " + r.options.safety : ""),
       r.source + " · Seed " + r.seed + " · " + r.duration.toFixed(2) + " s",
@@ -823,7 +863,7 @@ for (const id of ["iso", "flat"])
     pressed($("flat"), id === "flat");
     paint();
   };
-for (const id of ["rays", "forecast", "prior", "route"]) $(id).onchange = paint;
+for (const id of ["rays", "forecast", "prior", "route", "roadLabels"]) $(id).onchange = paint;
 $("expandView").onclick = () => {
   const full = $("player").classList.toggle("full");
   document.body.classList.toggle("expanded", full);
@@ -1183,7 +1223,15 @@ function summary(frames) {
     "Through (s)": decimal(end.t),
     "Median (ms)": decimal(percentile(times, 0.5)),
     "p99 (ms)": decimal(percentile(times, 0.99)),
-    ...(end.body
+    ...(end.road
+      ? {
+          Driver: end.road.profile,
+          Traffic: end.road.traffic,
+          "Mean speed (km/h)": decimal(3.6 * average(frames.map((f) => f.road.ego.speed))),
+          "Min gap (m)": decimal(Math.min(...frames.map((f) => f.clearance))),
+          "Peak braking (m/s²)": decimal(-Math.min(0, ...frames.map((f) => f.road.accel))),
+        }
+      : end.body
       ? { Return: decimal(frames.reduce((sum, f) => sum + f.reward, 0)) }
       : {
           "RMSE (cm)": decimal(100 * Math.sqrt(average(frames.map((f) => f.error ** 2)))),
@@ -1411,6 +1459,66 @@ function lateralDisplacement(frame) {
   const y = frame.lateral_m;
   return Number.isFinite(y) ? { "Lateral · m": (y > 0 ? "+" : "") + decimal(y) } : {};
 }
+function inspectRoad(f, frames, meta, show) {
+  const r = f.road;
+  const e = r.ego;
+  const walkers = r.actors.filter((a) => a.kind === "person").length;
+  const count = {
+    Vehicles: r.actors.length - walkers,
+    Pedestrians: walkers,
+    Signal: r.signal,
+    Traffic: r.traffic,
+  };
+  const speed = ["Ego speed · km/h", (g) => g.road.ego.speed * 3.6];
+  const gap = ["Minimum footprint gap · m", (g) => g.clearance];
+  const position = { "Ego XY · m": vector([e.x, e.y]), "Yaw · °": decimal(e.yaw * 180 / Math.PI) };
+  const control = { Driver: r.profile, Decision: f.decision, "Target · km/h": decimal(3.6 * r.target_speed, 1) };
+  const remaining = Math.max(0, r.goal_x - e.x);
+  switch (page) {
+    case "":
+      return show(modes[r.mode][0], { ...control, Seed: meta.seed, "To finish · m": decimal(remaining) },
+        speed, modes[r.mode][1] + " Synthetic traffic · simulation only.");
+    case "simulation":
+      return show(modes[r.mode][0], { ...count, ...position, "To finish · m": decimal(remaining) },
+        speed, "Synthetic scene · " + r.profile + " driver · " + modes[r.mode][1]);
+    case "control":
+      return show("Kinematic bicycle", {
+        ...control, "Steering · °": decimal(r.steering * 180 / Math.PI),
+        "Acceleration · m/s²": decimal(r.accel),
+      }, ["Acceleration · m/s²", (g) => g.road.accel],
+      "Pure pursuit steering and speed control · experimental simulated driver.");
+    case "planning":
+      return show("Local driving route", {
+        ...control, "Path points": r.path.length, "Path end · m": vector(r.path.at(-1)),
+        "To finish · m": decimal(remaining),
+      }, ["Lateral position · m", (g) => g.road.ego.y],
+      "The green line shows the current path in metres. X increases along the road, Y to the left.");
+    case "reasoning": {
+      const changes = frames.filter((g, i) => !i || frames[i - 1].decision !== g.decision);
+      return show("Driving decisions", {
+        ...control, Signal: r.signal, "Since · s": decimal(changes.at(-1).t),
+      }, gap, changes.slice(-5).map((g) => decimal(g.t) + " s · " + g.decision).join("  →  "));
+    }
+    case "perception":
+    case "prediction": {
+      const forecast = page === "prediction";
+      const horizon = forecast ? 1.5 : 0;
+      const range = (a) => Math.hypot(a.x - e.x, a.y - e.y);
+      const tracks = [...r.actors].sort((a, b) => range(a) - range(b)).slice(0, 3);
+      return show(forecast ? "Projected XY · 1.5 s" : "Nearest actors · XY", {
+        ...count,
+        ...Object.fromEntries(tracks.map((a) => [a.id + " · m", vector([
+          a.x + horizon * a.speed * Math.cos(a.yaw), a.y + horizon * a.speed * Math.sin(a.yaw),
+        ])])),
+      }, gap, forecast
+        ? "Constant velocity overlay for the nearest actors. Turns and braking are omitted."
+        : "Ideal simulator tracks with known identities. Camera detection and occlusion are unavailable.");
+    }
+    default:
+      return show(pages[page] + " unavailable", position, gap,
+        "This scenario uses the simulated pose directly. Choose Warehouse to inspect an estimated pose.");
+  }
+}
 function inspectFrame(f) {
   const frames = replay ? replay.frames.slice(0, index + 1) : observed;
   const meta = replay?.meta ?? live;
@@ -1446,6 +1554,8 @@ function inspectFrame(f) {
   const scope = replay
     ? "Replay through cursor"
     : "Live samples received since connection or reset";
+  if (f.road && !["benchmarks", "runtime", "compute"].includes(page))
+    return inspectRoad(f, frames, meta, show);
   switch (page) {
     case "":
       return show(
@@ -1511,7 +1621,7 @@ function inspectFrame(f) {
           "Server step · ms": decimal(f.server_step_ms),
           "Server load · 1 min": decimal(f.server_load),
           Source: replay ? "Recording" : connected ? "Live" : "Disconnected",
-          "Available targets": live?.targets.join(", ") ?? "—",
+          "Available targets": f.road ? "Mac mini" : live?.targets.join(", ") ?? "—",
           Run: id,
         },
         runtime,
