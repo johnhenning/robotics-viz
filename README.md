@@ -104,3 +104,21 @@ and `<key>.mp4`. Use lower-case letters, numbers and hyphens for keys. The
 manifest contains key, title, sensors, count and fps. The server indexes them
 at startup and supports HTTP byte ranges. Source datasets remain offline.
 Playback is independent of the selected live machine.
+
+## RoboLab inspectors
+
+Open the root for mission control or choose a subsystem from the navigation.
+Each inspector uses the current frame. Live charts cover received samples since
+connection. Save a snapshot and open Recordings for every captured tick.
+Benchmarks compares two prefixes by elapsed simulation time. The separate
+dataset player keeps the simulation cursor while browsing paired sensor videos.
+
+Use the matching robotics-lab worker for local warehouse experiments.
+Apply noise, per-ray dropout, extra actuation delay, pallet position and
+controller settings on reset. A paused edit applies to one simulation step.
+The session is shared. Remote and body workers use baseline settings.
+Missing observations in old logs appear as dashes. A* and Gaussian overlap
+are diagnostic overlays. Server response includes scheduling delay and worker
+round trip before serialization. Pauses, manual steps and resets are unscored.
+The web clock resynchronizes after an overrun. Use robotics-runtime for
+fixed-release benchmarks.

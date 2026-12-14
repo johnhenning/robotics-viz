@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import threading
@@ -138,7 +139,7 @@ class Session:
             "south",
             "center",
             "seeded",
-        ) or opts["controller"] not in ("baseline", "gentle"):
+        ) or opts["controller"] not in ("baseline", "gentle", "pid", "lqr", "mpc"):
             raise ValueError("Invalid experiment")
         if host != "Mac mini" or mode in BODIES:
             if any(opts[k] != v for k, v in EXPERIMENT.items()):
@@ -172,12 +173,24 @@ class Session:
         self.generation += 1
         self.mode, self.seed = mode, seed
 
-    def advance(self) -> None:
+    def advance(self, due: float | None = None) -> None:
         if self.frames[-1].get("done") or self.error:
             raise ValueError("Reset the episode first")
         assert self.episode is not None
         try:
-            self.frames.append(dict(self.episode.step(), run_id=self.run_id))
+            start = time.monotonic()
+            cpu = time.process_time()
+            frame: Record = dict(self.episode.step(), run_id=self.run_id)
+            frame["server_cpu_ms"] = (time.process_time() - cpu) * 1000
+            frame["server_step_ms"] = (time.monotonic() - start) * 1000
+            if hasattr(os, "getloadavg"):
+                frame["server_load"] = os.getloadavg()[0]
+            if due is not None:
+                budget = frame.get("dt", 1 / 30) / self.speed
+                frame["response_ms"] = (time.monotonic() - due) * 1000
+                frame["missed"] = frame["response_ms"] >= budget * 1000
+                frame["budget_ms"] = budget * 1000
+            self.frames.append(frame)
         except Exception:
             self.error = True
             self.running = False
@@ -261,7 +274,7 @@ class Session:
                     self.lock.wait(remaining)
                     continue
                 try:
-                    self.advance()
+                    self.advance(due)
                 except Exception:
                     self.running = False
                     self.error = True

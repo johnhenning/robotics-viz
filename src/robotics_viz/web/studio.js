@@ -359,7 +359,7 @@ function paint() {
   draw(frame, record ? replay.frames.slice(0, index + 1).map((f) => f.cart) : trail);
 }
 function update(state) {
-  if (live && state.sequence < live.sequence && state.frame.run_id === live.frame.run_id) return;
+  if (live && state.sequence < live.sequence) return;
   if (appliedGeneration !== state.generation) {
     configure(state);
     selected = state.mode;
@@ -733,6 +733,10 @@ function draw(frame, trail) {
     line([ego, waypoint], "#b4ddff", 2, [6, 6]);
     disc(...waypoint, 0.078, 0, "#e1f0ff");
   }
+  if (page === "perception" || page === "planning")
+    for (const [x, y] of frame.occupied ?? [])
+      path(rect(x, y, 0.1, 0.1), "#ffa93a66", "#ffb456", 0.6);
+  if (page === "planning" && frame.candidate?.length) line(frame.candidate, "#7dffc3", 2);
   if (page === "slam" || page === "belief") {
     const history = replay ? replay.frames.slice(0, index + 1) : observed;
     line(
@@ -1082,6 +1086,10 @@ function inspectFrame(f) {
           "p99 · ms": decimal(percentile(ms, 0.99)),
           "Over step": ms.filter((t) => t > step).length,
           Observed: frames.length,
+          "Paced ticks": frames.filter((g) => g.missed != null).length,
+          "Late ticks": frames.filter((g) => g.missed).length,
+          "Response · ms": decimal(f.response_ms),
+          "Budget · ms": decimal(f.budget_ms),
           ...Object.fromEntries(
             Object.entries(f.stages ?? {}).map(([name, v]) => [name + " · ms", decimal(v, 3)]),
           ),
@@ -1090,7 +1098,7 @@ function inspectFrame(f) {
         scope +
           " · " +
           decimal(step) +
-          " ms simulated step. Compute excludes delivery and rendering. Scheduler deadlines unavailable here.",
+          " ms simulated step. Compute excludes delivery and rendering. Late ticks include dispatch and worker round trip at the selected speed. Manual steps have no deadline.",
       );
     }
     case "compute":
@@ -1098,12 +1106,15 @@ function inspectFrame(f) {
         "Execution target",
         {
           Worker: source,
+          "Server CPU · ms": decimal(f.server_cpu_ms),
+          "Server step · ms": decimal(f.server_step_ms),
+          "Server load · 1 min": decimal(f.server_load),
           Source: replay ? "Recording" : connected ? "Live" : "Disconnected",
           "Available targets": live?.targets.join(", ") ?? "—",
           Run: id,
         },
         runtime,
-        "Select a configured target and choose Load to reset the live simulation. Host utilization unavailable.",
+        "Select a configured target and choose Load to reset the live simulation. Server metrics describe the orchestrator, including process CPU across threads. Remote utilization unavailable.",
       );
     case "benchmarks":
       compare(frames);
@@ -1130,6 +1141,7 @@ function inspectFrame(f) {
               Contacts: f.contacts,
             }
           : {
+              Controller: f.controller,
               "Applied XY · m/s": vector(f.applied),
               Intervention: f.intervention ?? "—",
               "VX · m/s": decimal(f.action[0]),
@@ -1171,6 +1183,7 @@ function inspectFrame(f) {
       return show(
         "Scan tracking",
         {
+          "Occupied interior cells": f.occupied?.length,
           "Displayed returns": f.scan.length,
           Moving: moving(f),
           Tracks: f.objects.length,
@@ -1191,6 +1204,12 @@ function inspectFrame(f) {
         "Track forecasts",
         {
           Ready: ready(f).length,
+          ...Object.fromEntries(
+            Object.entries(f.risk ?? {}).map(([k, r]) => [
+              "#" + k + " peak overlap",
+              decimal(100 * Math.max(...r), 1) + "%",
+            ]),
+          ),
           "Warming up": f.objects.length - ready(f).length,
           ...Object.fromEntries(
             ready(f).flatMap((o) =>
@@ -1202,13 +1221,14 @@ function inspectFrame(f) {
           ),
         },
         ["Forecast tracks", (g) => ready(g).length],
-        "Predicted XY positions in metres. Enable Forecasts for the projected path.",
+        "Predicted XY positions in metres. Experimental peak disc overlap at the three horizons assumes constant command and 0.47 m combined radius. Uncalibrated.",
       );
     }
     case "belief":
       return show(
         "Position uncertainty",
         {
+          "NEES · XY": decimal(f.nees),
           "Spread · cm": decimal(100 * f.sigma),
           "Error · cm": decimal(100 * f.error),
           "σX · cm": decimal(100 * Math.sqrt(f.cov?.[0]?.[0])),
@@ -1224,6 +1244,7 @@ function inspectFrame(f) {
         {
           Current: f.decision,
           Reason: f.reason,
+          "Yield to track": f.hazard,
           "Since · s": decimal(changes.at(-1).t),
           Previous: changes.at(-2)?.decision,
         },
@@ -1238,13 +1259,14 @@ function inspectFrame(f) {
       return show(
         "Waypoint guidance",
         {
+          "A* points": f.candidate?.length,
           "Target XY · m": vector(f.waypoint),
           "Goal XY · m": vector(f.goal),
           Plan: f.decision,
           "Remembered box": vector(f.map_change),
         },
         ["Waypoint gap · m", (g) => distance(g.ego, g.waypoint)],
-        "The dashed route connects the estimated pose to the current waypoint. Distances use the estimate.",
+        "Dashed line shows active guidance. Green shows experimental A* on observed occupancy when a path exists. It does not steer the cart.",
       );
   }
 }

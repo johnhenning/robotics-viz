@@ -214,3 +214,24 @@ def test_run_identity_and_local_config(tmp_path: Path) -> None:
             session.reset("changed", 12, options={**DEFAULTS, **bad})
     session.reset("changed", 12, options={**DEFAULTS, "delay": 3})
     assert session.state()["frame"]["run_id"] != run
+
+
+def test_local_intervention_and_deadline(tmp_path: Path) -> None:
+    class Editable(Fixture):
+        def intervene(self, command: str) -> None:
+            if command != "east":
+                raise ValueError
+            self.command = command
+
+    session = Session(Editable, Library(tmp_path))
+    cmd = dict(op="intervene", command="east", generation=1)
+    with pytest.raises(ValueError):
+        session.command({**cmd, "command": "other"})
+    session.command(dict(op="start", generation=1))
+    with pytest.raises(ValueError):
+        session.command(cmd)
+    session.command(dict(op="pause", generation=1))
+    frame = session.command(cmd)["frame"]
+    assert frame["tick"] == 1 and "missed" not in frame
+    session.advance(0.0)
+    assert session.frames[-1]["missed"]
