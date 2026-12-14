@@ -313,3 +313,34 @@ def test_legacy_factory_rejects_ignored_options(tmp_path: Path) -> None:
     assert session.generation == 1 and session.options == DEFAULTS
     session.reset("changed", 9, options=DEFAULTS)
     assert session.generation == 2
+
+
+def test_trained_policies_require_capable_humanoid_target(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    class Actor(Fixture):
+        def step(self) -> Record:
+            return {**super().step(), "actor_sha256": "test", "decision": "tqc"}
+
+    session = Session(
+        Fixture,
+        Library(tmp_path),
+        {
+            "Local": lambda mode, seed, opts: Actor(mode, seed),
+            "Old": lambda mode, seed, opts: Fixture(mode, seed),
+        },
+        policies=["tqc", "unknown"],
+    )
+    assert session.state()["policies"] == ["tqc"]
+    options = {**DEFAULTS, "policy": "tqc"}
+    for invalid in ("crossing", "ant", "swimmer"):
+        with pytest.raises(ValueError):
+            session.reset(invalid, 42, "Local", options)
+    with pytest.raises(ValueError):
+        session.reset("humanoid", 42, "Local", {**DEFAULTS, "policy": "ppo"})
+    with pytest.raises(RuntimeError):
+        session.reset("humanoid", 42, "Old", options)
+    assert session.generation == 1
+    session.reset("humanoid", 42, "Local", options)
+    meta = session.command(dict(op="save", generation=2))
+    assert meta["options"]["policy"] == "tqc"

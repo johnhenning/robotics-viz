@@ -122,3 +122,14 @@ are diagnostic overlays. Server response includes scheduling delay and worker
 round trip before serialization. Pauses, manual steps and resets are unscored.
 The web clock resynchronizes after an overrun. Use robotics-runtime for
 fixed-release benchmarks.
+
+### Humanoid feedback policies
+
+Pass installed actor names in `policies` when using the multi-target server.
+The Humanoid-v5 launcher can offer TQC and PPO alongside the original
+open-loop signals. Selecting Humanoid prefers TQC when installed. The server
+requires the worker to report the requested policy and its tensor digest on
+the initial frame. Switching to another environment clears the trained policy.
+Use the Control page to inspect step count, return, forward displacement,
+inference time and model revision. The viewer does not load weights itself.
+See [the worker project](https://github.com/johnhenning/robotics-lab) for setup.

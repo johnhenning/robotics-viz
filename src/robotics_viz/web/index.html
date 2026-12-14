@@ -148,6 +148,7 @@
               <button id="iso" aria-pressed="true">3D</button
               ><button id="flat" aria-pressed="false">Top</button>
             </div>
+            <span id="distance" hidden></span>
             <div class="legend">
               <span><b></b>Robot</span><span><b></b>Goal</span><span><b></b>Agent</span
               ><span><b></b>Obstacle</span>
@@ -211,9 +212,9 @@
               >
             </div>
             <div id="bodyOptions" class="parameters" hidden>
-              <p>Open-loop signal, no trained policy. An unstable body may fall.</p>
-              <label
-                >Signal<select id="policy">
+              <p id="policyInfo">Open-loop signal. An unstable body may fall.</p>
+              <label id="policyLabel"
+                >Policy<select id="policy">
                   <option value="passive">Passive</option>
                   <option value="wave">Sine wave</option>
                   <option value="pulse">First joint pulse</option>
