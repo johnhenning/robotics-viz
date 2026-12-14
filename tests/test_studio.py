@@ -315,6 +315,26 @@ def test_legacy_factory_rejects_ignored_options(tmp_path: Path) -> None:
     assert session.generation == 2
 
 
+def test_catalog_refresh_and_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lib = Library(tmp_path)
+    item = lib.save("original", 1, [dict(t=0)], "local", {"goal": 1})
+    path = tmp_path / (item["id"] + ".json")
+    rows = lib.catalog()
+    rows[0]["options"]["goal"] = 2
+    with monkeypatch.context() as patch:
+        patch.setattr(lib, "read", lambda key: pytest.fail("Unchanged file decoded"))
+        assert lib.catalog() == [item]
+    new = tmp_path / "incoming"
+    item["seed"] = 2
+    new.write_text(json.dumps({"meta": item}))
+    new.replace(path)
+    assert lib.catalog() == [item]
+    path.rename(new)
+    assert lib.catalog() == []
+    path.symlink_to(new)
+    assert lib.catalog() == []
+
+
 def test_trained_policies_require_capable_humanoid_target(tmp_path: Path) -> None:
     from robotics_viz.studio import DEFAULTS
 
