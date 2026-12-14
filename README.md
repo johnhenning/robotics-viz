@@ -97,7 +97,16 @@ and validated options. Only server-configured targets can run code. A reset
 constructs the new episode and checks its first frame before discarding the
 old one. A lost worker requires a reset. Each recording includes its source
 and settings. Warehouse is a custom navigation task. The additional articulated
-body views use Gymnasium geometry and open-loop inputs.
+body views use Gymnasium geometry and simulated inputs.
+
+Set `body_controls=True` on `serve` only when the Mac mini target supports
+both C++ and Python policies for Humanoid, Ant and Swimmer. The default
+backend for these bodies is C++. The warehouse has its own method menu.
+Every opted-in body frame must confirm the requested `backend` and policy
+(`decision`). Control displays the cumulative return and signed forward
+displacement when supplied. Ant and Swimmer also offer an experimental gait.
+High effort may cause instability. Existing targets keep their previous
+options when the feature is off.
 
 The optional `previews` directory contains trusted pairs of `<key>.json`
 and `<key>.mp4`. Use lower-case letters, numbers and hyphens for keys. The

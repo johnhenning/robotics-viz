@@ -109,6 +109,13 @@ EXPERIMENT = dict(
 DEFAULTS = dict(**EXPERIMENT, goal=0.0, cap=1.05, policy="passive", effort=0.3)
 
 
+def _check_frame(frame: Record, options: Record) -> None:
+    check_audit(frame, options)
+    if "backend" in options and "safety" not in options:
+        if frame.get("backend") != options["backend"] or frame.get("decision") != options["policy"]:
+            raise RuntimeError("Worker did not confirm body controls")
+
+
 class Session:
     """One shared simulation clock. Replays remain entirely in the browser."""
 
@@ -120,6 +127,7 @@ class Session:
         policies: list[str] | None = None,
         *,
         supervision: bool = False,
+        body_controls: bool = False,
         warehouse_methods: MethodOptions | None = None,
     ) -> None:
         if warehouse_methods and not supervision:
@@ -127,6 +135,9 @@ class Session:
         self.warehouse_methods = method_catalog(warehouse_methods)
         if supervision and (not targets or "Mac mini" not in targets):
             raise ValueError("Supervision requires an options-aware Mac mini target")
+        if body_controls and (not targets or "Mac mini" not in targets):
+            raise ValueError("Body controls require an options-aware Mac mini target")
+        self.body_controls = body_controls
         self.supervision = supervision
         self.policies = [p for p in ("tqc", "ppo") if targets and p in (policies or [])]
         self._accepts_options = bool(targets)
@@ -156,18 +167,23 @@ class Session:
             raise ValueError("Invalid scenario")
         host = self.target if target is None else target
         local = self.supervision and host == "Mac mini" and mode in MODES
+        body = self.body_controls and host == "Mac mini" and mode in BODIES
         opts = options
         if opts is None:
             opts = self.options.copy()
-            if not local:
+            if self.mode in MODES and not local:
                 for key in WORKFLOW.keys() | self.warehouse_methods.keys():
                     opts.pop(key, None)
+            if self.mode in BODIES and not body:
+                opts.pop("backend", None)
+            if opts["policy"] == "gait" and not (body and mode in ("ant", "swimmer")):
+                opts["policy"] = "passive"
         methods = self.warehouse_methods if local else {}
         if (
             not isinstance(host, str)
             or host not in self.targets
             or not isinstance(opts, dict)
-            or opts.keys() - methods.keys()
+            or opts.keys() - methods.keys() - ({"backend"} if body else set())
             not in (
                 DEFAULTS.keys(),
                 DEFAULTS.keys() - {"guidance"},
@@ -177,6 +193,8 @@ class Session:
         ):
             raise ValueError("Invalid execution target or options")
         opts = {**EXPERIMENT, **opts}
+        if body and opts.setdefault("backend", "cpp") not in ("cpp", "python"):
+            raise ValueError("Invalid body backend")
         if local:
             opts = {**WORKFLOW, **opts}
             for field, names in methods.items():
@@ -214,7 +232,8 @@ class Session:
             if type(opts[key]) not in (int, float) or opts[key] not in values:
                 raise ValueError("Invalid scenario setting")
         learned = mode == "humanoid" and opts["policy"] in self.policies
-        if not learned and opts["policy"] not in ("passive", "wave", "pulse"):
+        gait = body and mode in ("ant", "swimmer") and opts["policy"] == "gait"
+        if not learned and not gait and opts["policy"] not in ("passive", "wave", "pulse"):
             raise ValueError("Invalid control signal")
         if not self._accepts_options and opts != DEFAULTS:
             raise ValueError("The two-argument factory cannot apply custom options")
@@ -222,7 +241,7 @@ class Session:
         episode = self.targets[host](mode, seed, opts.copy())
         try:
             first = episode.step()
-            check_audit(first, opts)
+            _check_frame(first, opts)
             if opts["guidance"] == "interactive" and first.get("guidance") != "interactive":
                 raise RuntimeError("Target lacks interactive guidance")
             if learned and (
@@ -250,7 +269,7 @@ class Session:
             start = time.monotonic()
             cpu = time.process_time()
             frame: Record = dict(self.episode.step(), run_id=self.run_id)
-            check_audit(frame, self.options)
+            _check_frame(frame, self.options)
             frame["server_cpu_ms"] = (time.process_time() - cpu) * 1000
             frame["server_step_ms"] = (time.monotonic() - start) * 1000
             if hasattr(os, "getloadavg"):
@@ -275,6 +294,7 @@ class Session:
                 generation=self.generation,
                 targets=list(self.targets),
                 supervision=self.supervision,
+                body_controls=self.body_controls,
                 warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
                 options=self.options,
@@ -614,6 +634,7 @@ def serve(
     policies: list[str] | None = None,
     experiments: Experiments | None = None,
     supervision: bool = False,
+    body_controls: bool = False,
     warehouse_methods: MethodOptions | None = None,
 ) -> None:
     session = Session(
@@ -622,6 +643,7 @@ def serve(
         targets,
         policies,
         supervision=supervision,
+        body_controls=body_controls,
         warehouse_methods=warehouse_methods,
     )
     with server(

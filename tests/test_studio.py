@@ -5,7 +5,7 @@ from threading import Thread
 
 import pytest
 
-from robotics_viz.studio import Library, Record, Session, server
+from robotics_viz.studio import Library, Record, Session, Target, server
 
 
 class Fixture:
@@ -470,3 +470,56 @@ def test_workflow_validation(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError):
         session.advance()
     assert session.error and len(session.frames) == 1
+
+
+def test_body_capabilities_and_confirmation(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    class Worker(Fixture):
+        def __init__(self, mode: str, seed: int, opts: Record) -> None:
+            super().__init__(mode, seed)
+            self.opts = opts
+
+        def step(self) -> Record:
+            frame = super().step()
+            if "backend" in self.opts and self.i == 1:
+                frame.update(backend=self.opts["backend"], decision=self.opts["policy"])
+            return frame
+
+    library = Library(tmp_path)
+    targets: dict[str, Target] = {"Mac mini": Worker, "Testbench": Worker}
+    with pytest.raises(ValueError):
+        Session(Fixture, library, body_controls=True)
+    legacy = Session(Fixture, library, targets)
+    assert not legacy.state()["body_controls"]
+    gait = dict(DEFAULTS, policy="gait")
+    for opts in (gait, dict(DEFAULTS, backend="cpp")):
+        with pytest.raises(ValueError):
+            legacy.reset("ant", 41, options=opts)
+    session = Session(Fixture, library, targets, body_controls=True)
+    assert session.state()["body_controls"]
+    for mode in ("ant", "swimmer", "humanoid"):
+        session.reset(mode, 41, options=DEFAULTS)
+        assert session.options["backend"] == "cpp"
+    for mode in ("ant", "swimmer"):
+        session.reset(mode, 41, options=dict(gait, backend="python"))
+        assert session.frames[0]["decision"] == "gait"
+        assert session.frames[0]["backend"] == "python"
+        with pytest.raises(RuntimeError, match="confirm body"):
+            session.advance()
+        assert session.error and len(session.frames) == 1
+    for mode, host, options in (
+        ("humanoid", "Mac mini", gait),
+        ("crossing", "Mac mini", gait),
+        ("ant", "Testbench", gait),
+        ("swimmer", "Testbench", dict(DEFAULTS, backend="python")),
+        ("humanoid", "Mac mini", dict(DEFAULTS, backend="other")),
+    ):
+        with pytest.raises(ValueError):
+            session.reset(mode, 41, host, options)
+    session.reset("ant", 41, "Testbench")
+    assert session.options == DEFAULTS
+    session.targets["Mac mini"] = lambda mode, seed, options: Fixture(mode, seed)
+    with pytest.raises(RuntimeError, match="confirm body"):
+        session.reset("swimmer", 41, "Mac mini", gait)
+    assert session.target == "Testbench"

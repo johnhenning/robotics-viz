@@ -512,3 +512,70 @@ def test_warehouse_menu_and_frame_confirmation(tmp_path: Path) -> None:
                 supervision=True,
                 warehouse_methods=invalid,
             )
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_body_controls(tmp_path: Path, width: int) -> None:
+    api = pytest.importorskip("playwright.sync_api")
+
+    class Articulated(Body):
+        def __init__(self, mode: str, seed: int, options: Record) -> None:
+            self.options = options
+
+        def step(self) -> Record:
+            frame = super().step()
+            if "backend" in self.options:
+                frame.update(
+                    backend=self.options["backend"],
+                    decision=self.options["policy"],
+                    episode_return=12.25,
+                    forward_m=1.25,
+                )
+            return frame
+
+    library = Library(tmp_path)
+    session = Session(
+        lambda m, s: Body(),
+        library,
+        {"Mac mini": Articulated, "Testbench": Articulated},
+        body_controls=True,
+    )
+    session.reset("ant", 41)
+    with server(session, 0) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            page.goto(f"http://127.0.0.1:{http.server_port}/control")
+            page.wait_for_selector('#details:has-text("C++")')
+            assert page.input_value("#bodyBackend") == "cpp"
+            page.select_option("#bodyBackend", "python")
+            page.select_option("#policy", "gait")
+            assert page.is_visible("#effort") and "Experimental" in page.inner_text("#policyInfo")
+            page.click("#load")
+            page.wait_for_selector('#details:has-text("Python")')
+            assert "Episode return" in page.inner_text("#details")
+            assert "1.25" in page.inner_text("#details")
+            assert session.options["policy"] == "gait" and session.options["backend"] == "python"
+            page.select_option("#environment", "humanoid")
+            assert page.input_value("#policy") == "passive"
+            assert page.is_disabled('#policy option[value="gait"]')
+            page.select_option("#environment", "swimmer")
+            page.select_option("#policy", "gait")
+            page.select_option("#host", "Testbench")
+            assert page.input_value("#policy") == "passive"
+            assert not page.is_visible("#bodyBackend")
+            page.click("#load")
+            page.wait_for_selector('#subtitle:has-text("TESTBENCH")')
+            assert "backend" not in session.options
+            assert "Episode return" not in page.inner_text("#details")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert not errors
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()

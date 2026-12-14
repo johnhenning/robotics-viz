@@ -316,11 +316,18 @@
             </div>
             <div id="bodyOptions" class="parameters" hidden>
               <p id="policyInfo">Open-loop signal. An unstable body may fall.</p>
+              <label id="bodyBackendLabel" hidden>
+                Policy backend<select id="bodyBackend">
+                  <option value="cpp">C++</option>
+                  <option value="python">Python</option>
+                </select>
+              </label>
               <label id="policyLabel"
                 >Policy<select id="policy">
                   <option value="passive">Passive</option>
                   <option value="wave">Sine wave</option>
                   <option value="pulse">First joint pulse</option>
+                  <option value="gait" disabled hidden>Gait · experimental</option>
                 </select></label
               >
               <label
