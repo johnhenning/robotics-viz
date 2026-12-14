@@ -87,7 +87,8 @@ class Recording:
     def pose(self, name: str, matrix: np.ndarray) -> None:
         self.stream.log(
             "world/" + name,
-            self.rr.Transform3D(translation=matrix[:3, 3], mat3x3=matrix[:3, :3], axis_length=0.1),
+            self.rr.Transform3D(translation=matrix[:3, 3], mat3x3=matrix[:3, :3]),
+            self.rr.TransformAxes3D(axis_length=0.1),
         )
 
     def scalar(self, name: str, value: float) -> None:
