@@ -52,6 +52,8 @@ const defaults = {
 };
 const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
 const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
+const localBody = () =>
+  live?.body_controls && $("host").value === "Mac mini" && bodies.includes(draftMode());
 const workflow = () => live?.supervision && localCart();
 let warehouseDraft = {};
 for (const button of $("jog").querySelectorAll("button"))
@@ -75,6 +77,7 @@ function options() {
     cap: Number($("cap").value),
     effort: Number($("effort").value),
     policy: $("policy").value,
+    ...(localBody() ? { backend: $("bodyBackend").value } : {}),
   };
 }
 const policyNames = { tqc: "TQC · Run", ppo: "PPO · Hugging Face" };
@@ -97,15 +100,17 @@ function configure(state) {
   for (const id of choices) $(id).value = String(state.options[id]);
   $("reasoning").value = state.options.reasoning ?? "baseline";
   $("safety").value = state.options.safety ?? "supervised";
+  const body = bodies.includes(state.mode);
+  $("bodyBackend").value = body ? state.options.backend ?? "cpp" : "cpp";
   warehouseDraft = Object.fromEntries(Object.entries(state.warehouse_methods ?? {})
-    .map(([key, names]) => [key, state.options[key] ?? names[0]]));
+    .map(([key, names]) => [key, body ? names[0] : state.options[key] ?? names[0]]));
   if (old && old !== state.target) notify("Running on " + state.target);
 }
 function draftMode() {
   if ($("environment").value !== "warehouse") return $("environment").value;
   return bodies.includes(selected) ? "crossing" : selected;
 }
-for (const id of ["host", "reasoning", "safety", ...choices]) $(id).onchange = settings;
+for (const id of ["host", "reasoning", "safety", "bodyBackend", ...choices]) $(id).onchange = settings;
 $("environment").onchange = () => {
   if (draftMode() === "humanoid" && live?.policies?.includes("tqc")) $("policy").value = "tqc";
   settings();
@@ -378,6 +383,10 @@ function settings() {
   const isBody = bodies.includes(draftMode());
   const humanoid = draftMode() === "humanoid";
   const selector = $("policy");
+  $("bodyBackendLabel").hidden = !localBody();
+  const gait = selector.querySelector('option[value="gait"]');
+  gait.hidden = gait.disabled = !localBody() || humanoid;
+  if (gait.disabled && selector.value === "gait") selector.value = "passive";
   if (!humanoid && policyNames[selector.value]) selector.value = "passive";
   const learned = !!policyNames[selector.value];
   for (const option of selector.querySelectorAll("[data-trained]"))
@@ -393,7 +402,9 @@ function settings() {
         ? "Cloud-Hanh TQC · deterministic running policy."
         : "Hwihwa-Lab PPO · early training checkpoint. Falls are common.") +
       " The policy uses feedback from 348 observations to control 17 joints."
-    : "Open-loop signal. An unstable body may fall.";
+    : selector.value === "gait"
+      ? "Experimental gait. High effort can make the simulated body unstable."
+      : "Open-loop signal. An unstable body may fall.";
   $("navOptions").hidden = $("modes").hidden = isBody;
   $("bodyOptions").hidden = !isBody;
   $("settingTitle").textContent = isBody ? "Actuation" : "Scenario";
@@ -1417,6 +1428,7 @@ function inspectFrame(f) {
           "Humanoid feedback policy",
           {
             Policy: policyNames[f.decision],
+            ...(f.backend ? { "Policy backend": methodNames.get(f.backend) } : {}),
             "Forward · m": decimal(f.forward_m),
             Steps: f.steps,
             "Episode return": decimal(f.episode_return),
@@ -1431,6 +1443,9 @@ function inspectFrame(f) {
         f.body
           ? {
               Signal: f.decision,
+              ...(f.backend ? { "Policy backend": methodNames.get(f.backend) } : {}),
+              ...(Number.isFinite(f.forward_m) ? { "Forward · m": decimal(f.forward_m) } : {}),
+              ...(Number.isFinite(f.episode_return) ? { "Episode return": decimal(f.episode_return) } : {}),
               Effort: meta.options?.effort,
               Steps: f.steps,
               Contacts: f.contacts,
@@ -1446,7 +1461,9 @@ function inspectFrame(f) {
             },
         f.body ? reward : ["Command speed · m/s", speed],
         f.body
-          ? "Open-loop signal for this run."
+          ? f.decision === "gait"
+            ? "Experimental gait. High effort can make the simulated body unstable."
+            : "Open-loop signal for this run."
           : "Velocities in map axes · simulated cart only. No safety audit available for this frame.",
       );
   }
