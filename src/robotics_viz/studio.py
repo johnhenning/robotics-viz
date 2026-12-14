@@ -6,9 +6,11 @@ import json
 import os
 import re
 import secrets
+import stat
 import threading
 import time
 from collections.abc import Callable
+from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Protocol
@@ -37,6 +39,8 @@ class Library:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self._catalog_lock = threading.Lock()
+        self._cache: dict[tuple[str, int, int, int, int], Record] = {}
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def read(self, key: str) -> Record:
@@ -48,13 +52,24 @@ class Library:
         return json.loads(path.read_bytes())
 
     def catalog(self) -> list[Record]:
-        rows = []
-        for p in self.root.glob("*.json"):
-            try:
-                rows.append(self.read(p.stem)["meta"])
-            except (FileNotFoundError, ValueError, KeyError):
-                continue
-        return sorted(rows, key=lambda r: r["created"], reverse=True)
+        # Keep only metadata, and notice new imports or atomic replacements on each call.
+        with self._catalog_lock:
+            current = {}
+            for p in self.root.glob("*.json"):
+                try:
+                    info = p.lstat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 8_000_000:
+                        continue
+                    key = (p.stem, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    meta = self._cache.get(key)
+                    if meta is None:
+                        meta = self.read(p.stem)["meta"]
+                    if meta["id"] == p.stem and type(meta["created"]) in (int, float):
+                        current[key] = meta
+                except (FileNotFoundError, ValueError, KeyError, TypeError):
+                    continue
+            self._cache = current
+            return deepcopy(sorted(current.values(), key=lambda r: r["created"], reverse=True))
 
     def save(
         self, mode: str, seed: int, frames: list[Record], source: str, options: Record | None = None
@@ -355,10 +370,13 @@ def server(
             )
 
         def send(self, data: bytes, kind: str = "application/json") -> None:
-            self.headers_for(kind)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.headers_for(kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
 
         def stream(self) -> None:
             self.headers_for("text/event-stream")
