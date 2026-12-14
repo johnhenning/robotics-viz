@@ -732,7 +732,7 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
                     applied_y=0,
                     control_rms=0.123,
                 )
-            if frame["decision"] in ("tqc-soft", "tqc-ballast"):
+            if frame["decision"] in ("tqc-soft", "tqc-ballast", "tqc-mirror"):
                 frame.update(
                     actor_sha256="tqc-weights",
                     revision="tqc-revision",
@@ -748,7 +748,7 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
         lambda m, s: Body(),
         library,
         {"Mac mini": Runner, "Testbench": Runner},
-        ["tqc", "tqc-soft", "tqc-ballast"],
+        ["tqc", "tqc-soft", "tqc-ballast", "tqc-mirror"],
         body_controls=True,
         body_trials=True,
     )
@@ -796,6 +796,10 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
             first = session.frames[0]
             pulse = dict(first, t=0.6, steps=40, tick=20, applied_y=-15)
             saved = library.save("humanoid", 41, [first, pulse], "fixture", session.options)
+            page.select_option("#policy", "tqc-mirror")
+            page.click("#load")
+            page.wait_for_selector('#details:has-text("Mirror recovery")')
+            assert "−0.85 m/s" in page.inner_text("#context")
             page.select_option("#policy", "tqc-ballast")
             page.select_option("#payload", "0.1")
             page.select_option("#bodyBackend", "python")
@@ -807,6 +811,7 @@ def test_body_trials(tmp_path: Path, width: int) -> None:
             assert page.input_value("#policy") == "passive"
             assert page.is_disabled('#policy option[value="tqc-soft"]')
             assert page.is_disabled('#policy option[value="tqc-ballast"]')
+            assert page.is_disabled('#policy option[value="tqc-mirror"]')
             assert all(not page.is_visible(key) for key in ("#friction", "#payload", "#impulse_y"))
             page.select_option("#host", "Mac mini")
             page.select_option("#environment", "swimmer")

@@ -640,7 +640,7 @@ def test_body_trials_validate_scope_and_measurements(tmp_path: Path) -> None:
 
     library = Library(tmp_path)
     targets: dict[str, Target] = {"Mac mini": Trial, "Testbench": Trial}
-    names = ["tqc", "tqc-soft", "tqc-ballast"]
+    names = ["tqc", "tqc-soft", "tqc-ballast", "tqc-mirror"]
     soft = dict(DEFAULTS, policy="tqc-soft")
     stride = dict(DEFAULTS, policy="stride")
     with pytest.raises(ValueError, match="require body controls"):
@@ -652,11 +652,15 @@ def test_body_trials_validate_scope_and_measurements(tmp_path: Path) -> None:
     for options in (stride, dict(DEFAULTS, friction=1)):
         with pytest.raises(ValueError):
             old.reset("ant", 41, options=options)
-    for policies, enabled in ((names, False), (["tqc"], True), (["tqc-soft", "tqc-ballast"], True)):
+    for policies, enabled in (
+        (names, False),
+        (["tqc"], True),
+        (["tqc-soft", "tqc-ballast", "tqc-mirror"], True),
+    ):
         missing = Session(
             Fixture, library, targets, policies, body_controls=True, body_trials=enabled
         )
-        assert not {"tqc-soft", "tqc-ballast"}.intersection(missing.policies)
+        assert not {"tqc-soft", "tqc-ballast", "tqc-mirror"}.intersection(missing.policies)
         with pytest.raises(ValueError):
             missing.reset("humanoid", 41, options=soft)
 
@@ -672,6 +676,7 @@ def test_body_trials_validate_scope_and_measurements(tmp_path: Path) -> None:
         ("ant", "Testbench", {"friction": 1}),
         ("ant", "Testbench", stride),
         ("humanoid", "Testbench", soft),
+        ("humanoid", "Testbench", {"policy": "tqc-mirror"}),
         ("humanoid", "Testbench", {"policy": "tqc-ballast"}),
         ("ant", "Mac mini", {"impulse_y": 0}),
         ("ant", "Mac mini", {"friction": True}),

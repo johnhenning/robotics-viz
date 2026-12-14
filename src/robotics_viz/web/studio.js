@@ -54,7 +54,7 @@ const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
 const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
 const localBody = () =>
   live?.body_controls && $("host").value === "Mac mini" && bodies.includes(draftMode());
-const trialPolicies = ["tqc-soft", "tqc-ballast"];
+const trialPolicies = ["tqc-soft", "tqc-ballast", "tqc-mirror"];
 const trialDefaults = { friction: 1, payload: 0, impulse_y: 0 };
 const trials = () => localBody() && live?.body_trials && ["ant", "humanoid"].includes(draftMode());
 const workflow = () => live?.supervision && localCart();
@@ -89,6 +89,9 @@ const rampNote = "Experimental heading ramp. The same TQC weights receive a grad
   "observation over the first 200 steps to reduce sideways drift.";
 function bodyPolicyNote(policy) {
   if (policy === "tqc-ramp") return rampNote;
+  if (policy === "tqc-mirror")
+    return "Experimental recovery. When lateral velocity falls below −0.85 m/s, the policy " +
+      "swaps left and right for the rest of the run. Try a −15 N·s push and check drift.";
   if (policy === "tqc-ballast")
     return "Experimental TQC policy. It estimates the torso payload from observations, " +
       "corrects the inputs and scales the actions. Try adding 2% payload first.";
@@ -110,6 +113,7 @@ function bodyPolicyNote(policy) {
 const policyNames = {
   tqc: "TQC · Run",
   "tqc-ramp": "TQC · Heading ramp",
+  "tqc-mirror": "TQC · Mirror recovery",
   "tqc-soft": "TQC · Soft start",
   "tqc-ballast": "TQC · Payload compensation",
   ppo: "PPO · Hugging Face",

@@ -180,7 +180,7 @@ environment steps. The experimental policy uses the same verified TQC
 weights. Compare signed lateral displacement, forward travel and falls
 against **TQC · Run** at the same seed. The original TQC remains the default.
 
-With body trials enabled, advertise `tqc-soft` or `tqc-ballast` alongside
+With body trials enabled, advertise `tqc-soft`, `tqc-mirror` or `tqc-ballast` alongside
 `tqc` to expose two experimental variants. **TQC · Soft start** blends the
 heading correction over 100 steps and reduces actions to 80% for the first
 10 steps. **TQC · Payload compensation** estimates added torso mass from the

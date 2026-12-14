@@ -108,7 +108,7 @@ EXPERIMENT = dict(
     noise=0.006, dropout=0.0, delay=0, obstacle="scenario", controller="baseline", guidance="local"
 )
 DEFAULTS = dict(**EXPERIMENT, goal=0.0, cap=1.05, policy="passive", effort=0.3)
-TRIAL_POLICIES = ("tqc-soft", "tqc-ballast")
+TRIAL_POLICIES = ("tqc-soft", "tqc-ballast", "tqc-mirror")
 TRIAL_SETTINGS = {
     "friction": (1.0, 0.4, 0.7, 1.3),
     "payload": (0.0, 0.02, 0.05, 0.1),
