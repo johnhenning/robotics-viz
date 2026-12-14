@@ -608,3 +608,114 @@ def test_tqc_ramp_requires_local_support_and_base_policy(tmp_path: Path) -> None
         assert session.generation == generation
         session.reset(mode, 41, host)
         assert session.options["policy"] == "passive"
+
+
+def test_body_trials_validate_scope_and_measurements(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    override: Record = {}
+
+    class Trial(Fixture):
+        def __init__(self, mode: str, seed: int, options: Record) -> None:
+            super().__init__(mode, seed)
+            self.opts = options
+
+        def step(self) -> Record:
+            frame = super().step()
+            frame.update(backend=self.opts.get("backend"), decision=self.opts["policy"])
+            if "friction" in self.opts:
+                impulse = self.opts.get("impulse_y", 0)
+                frame.update(
+                    actor_sha256="verified" if self.opts["policy"] == "tqc-soft" else None,
+                    steps=(self.i - 1) * 40,
+                    friction=self.opts["friction"],
+                    payload=self.opts["payload"],
+                    payload_kg=5 * self.opts["payload"],
+                    impulse_y=impulse,
+                    applied_y=impulse if self.i == 2 else 0,
+                    control_rms=0.12,
+                )
+            frame.update(override)
+            return frame
+
+    library = Library(tmp_path)
+    targets: dict[str, Target] = {"Mac mini": Trial, "Testbench": Trial}
+    names = ["tqc", "tqc-soft", "tqc-ballast"]
+    soft = dict(DEFAULTS, policy="tqc-soft")
+    stride = dict(DEFAULTS, policy="stride")
+    with pytest.raises(ValueError, match="require body controls"):
+        Session(Fixture, library, targets, body_trials=True)
+    old = Session(Fixture, library, targets, names, body_controls=True)
+    assert not old.state()["body_trials"]
+    old.reset("ant", 41)
+    assert old.options == dict(DEFAULTS, backend="cpp")
+    for options in (stride, dict(DEFAULTS, friction=1)):
+        with pytest.raises(ValueError):
+            old.reset("ant", 41, options=options)
+    for policies, enabled in ((names, False), (["tqc"], True), (["tqc-soft", "tqc-ballast"], True)):
+        missing = Session(
+            Fixture, library, targets, policies, body_controls=True, body_trials=enabled
+        )
+        assert not {"tqc-soft", "tqc-ballast"}.intersection(missing.policies)
+        with pytest.raises(ValueError):
+            missing.reset("humanoid", 41, options=soft)
+
+    session = Session(Fixture, library, targets, names, body_controls=True, body_trials=True)
+    assert session.state()["body_trials"] and session.policies == names
+    for effort in (0.1, 0.3, 0.6):
+        requested = dict(stride, effort=effort)
+        session.reset("ant", 41, options=requested)
+        assert session.options == dict(requested, backend="cpp", friction=1, payload=0)
+    for mode, host, changes in (
+        ("swimmer", "Mac mini", {"payload": 0}),
+        ("crossing", "Mac mini", {"friction": 1}),
+        ("ant", "Testbench", {"friction": 1}),
+        ("ant", "Testbench", stride),
+        ("humanoid", "Testbench", soft),
+        ("humanoid", "Testbench", {"policy": "tqc-ballast"}),
+        ("ant", "Mac mini", {"impulse_y": 0}),
+        ("ant", "Mac mini", {"friction": True}),
+        ("ant", "Mac mini", {"payload": False}),
+        ("ant", "Mac mini", {"payload": 0.03}),
+        ("ant", "Mac mini", {"friction": "0.4"}),
+        ("humanoid", "Mac mini", {"impulse_y": -5}),
+        ("humanoid", "Mac mini", stride),
+    ):
+        with pytest.raises(ValueError):
+            session.reset(mode, 41, host, {**DEFAULTS, **changes})
+
+    opts = dict(soft, backend="python", friction=0.7, payload=0.1, impulse_y=-15)
+    session.reset("humanoid", 41, options=opts)
+    assert session.options == opts
+    generation = session.generation
+    for key, bad in (
+        ("friction", 1),
+        ("payload", 0.05),
+        ("payload_kg", 0),
+        ("impulse_y", 0),
+        ("applied_y", -15),
+        ("control_rms", float("nan")),
+        ("control_rms", -1),
+        ("steps", None),
+        ("actor_sha256", None),
+    ):
+        override[key] = bad
+        with pytest.raises(RuntimeError):
+            session.reset("humanoid", 41, options=opts)
+        override.clear()
+        assert session.generation == generation
+    session.advance()
+    assert session.frames[-1]["applied_y"] == -15
+    override["applied_y"] = -15
+    with pytest.raises(RuntimeError, match="trial"):
+        session.advance()
+    assert session.error and len(session.frames) == 2
+    override.clear()
+    session.reset("ant", 42)
+    assert session.options == dict(DEFAULTS, backend="python", friction=0.7, payload=0.1)
+    session.reset("swimmer", 42)
+    assert session.options == dict(DEFAULTS, backend="python")
+    session.reset("humanoid", 42)
+    assert session.options == dict(DEFAULTS, backend="python", friction=1, payload=0, impulse_y=0)
+    session.reset("humanoid", 42, "Testbench")
+    assert session.options == DEFAULTS

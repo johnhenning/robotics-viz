@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -107,6 +108,12 @@ EXPERIMENT = dict(
     noise=0.006, dropout=0.0, delay=0, obstacle="scenario", controller="baseline", guidance="local"
 )
 DEFAULTS = dict(**EXPERIMENT, goal=0.0, cap=1.05, policy="passive", effort=0.3)
+TRIAL_POLICIES = ("tqc-soft", "tqc-ballast")
+TRIAL_SETTINGS = {
+    "friction": (1.0, 0.4, 0.7, 1.3),
+    "payload": (0.0, 0.02, 0.05, 0.1),
+    "impulse_y": (0.0, -15.0, 15.0),
+}
 
 
 def _check_frame(frame: Record, options: Record) -> None:
@@ -114,6 +121,27 @@ def _check_frame(frame: Record, options: Record) -> None:
     if "backend" in options and "safety" not in options:
         if frame.get("backend") != options["backend"] or frame.get("decision") != options["policy"]:
             raise RuntimeError("Worker did not confirm body controls")
+    if "friction" in options:
+        impulse = options.get("impulse_y", 0)
+        for key in (*TRIAL_SETTINGS, "payload_kg", "control_rms", "applied_y"):
+            value = frame.get(key)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+            ):
+                raise RuntimeError("Worker did not confirm trial measurements")
+        if (
+            frame["friction"] != options["friction"]
+            or frame["payload"] != options["payload"]
+            or frame["impulse_y"] != impulse
+            or frame["control_rms"] < 0
+            or frame["payload_kg"] < 0
+            or bool(frame["payload_kg"]) != bool(options["payload"])
+            or (impulse and type(frame.get("steps")) is not int)
+            or frame["applied_y"] != (impulse if frame.get("steps") == 40 else 0)
+        ):
+            raise RuntimeError("Worker did not confirm trial settings")
 
 
 class Session:
@@ -129,6 +157,7 @@ class Session:
         supervision: bool = False,
         body_controls: bool = False,
         heading_control: bool = False,
+        body_trials: bool = False,
         warehouse_methods: MethodOptions | None = None,
     ) -> None:
         if warehouse_methods and not supervision:
@@ -140,12 +169,17 @@ class Session:
             raise ValueError("Body controls require an options-aware Mac mini target")
         if heading_control and not body_controls:
             raise ValueError("Heading control requires body controls")
+        if body_trials and not body_controls:
+            raise ValueError("Body trials require body controls")
+        self.body_trials = body_trials
         self.heading_control = heading_control
         self.body_controls = body_controls
         self.supervision = supervision
         self.policies = [p for p in ("tqc", "ppo") if targets and p in (policies or [])]
         if body_controls and "tqc" in self.policies and "tqc-ramp" in (policies or []):
             self.policies.append("tqc-ramp")
+        if body_trials and "tqc" in self.policies:
+            self.policies.extend(name for name in TRIAL_POLICIES if name in (policies or []))
         self._accepts_options = bool(targets)
         self.targets: dict[str, Target] = targets or {
             "Mac mini": lambda mode, seed, opts: factory(mode, seed)
@@ -174,9 +208,17 @@ class Session:
         host = self.target if target is None else target
         local = self.supervision and host == "Mac mini" and mode in MODES
         body = self.body_controls and host == "Mac mini" and mode in BODIES
+        trials = body and self.body_trials and mode in ("ant", "humanoid")
+        fields = {"friction", "payload"} if trials else set()
+        if trials and mode == "humanoid":
+            fields.add("impulse_y")
         allowed = ["passive", "wave", "pulse"]
         if mode == "humanoid":
-            allowed.extend(p for p in self.policies if body or p != "tqc-ramp")
+            allowed.extend(
+                p for p in self.policies if body or p not in ("tqc-ramp", *TRIAL_POLICIES)
+            )
+        if trials and mode == "ant":
+            allowed.append("stride")
         if body and mode in ("ant", "swimmer"):
             allowed.append("gait")
         if body and mode == "ant" and self.heading_control:
@@ -184,6 +226,8 @@ class Session:
         opts = options
         if opts is None:
             opts = self.options.copy()
+            for key in TRIAL_SETTINGS.keys() - fields:
+                opts.pop(key, None)
             if self.mode in MODES and not local:
                 for key in WORKFLOW.keys() | self.warehouse_methods.keys():
                     opts.pop(key, None)
@@ -198,7 +242,7 @@ class Session:
             not isinstance(host, str)
             or host not in self.targets
             or not isinstance(opts, dict)
-            or opts.keys() - methods.keys() - ({"backend"} if body else set())
+            or opts.keys() - methods.keys() - fields - ({"backend"} if body else set())
             not in (
                 DEFAULTS.keys(),
                 DEFAULTS.keys() - {"guidance"},
@@ -208,6 +252,11 @@ class Session:
         ):
             raise ValueError("Invalid execution target or options")
         opts = {**EXPERIMENT, **opts}
+        for key in fields:
+            values = TRIAL_SETTINGS[key]
+            value = opts.setdefault(key, values[0])
+            if type(value) not in (int, float) or value not in values:
+                raise ValueError("Invalid trial setting")
         if body and opts.setdefault("backend", "cpp") not in ("cpp", "python"):
             raise ValueError("Invalid body backend")
         if local:
@@ -310,6 +359,7 @@ class Session:
                 supervision=self.supervision,
                 body_controls=self.body_controls,
                 heading_control=self.heading_control,
+                body_trials=self.body_trials,
                 warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
                 options=self.options,
@@ -651,6 +701,7 @@ def serve(
     supervision: bool = False,
     body_controls: bool = False,
     heading_control: bool = False,
+    body_trials: bool = False,
     warehouse_methods: MethodOptions | None = None,
 ) -> None:
     session = Session(
@@ -661,6 +712,7 @@ def serve(
         supervision=supervision,
         body_controls=body_controls,
         heading_control=heading_control,
+        body_trials=body_trials,
         warehouse_methods=warehouse_methods,
     )
     with server(

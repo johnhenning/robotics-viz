@@ -115,6 +115,24 @@ Start at 30% effort. Higher effort can increase lateral drift. The Control page
 shows signed lateral displacement from the starting point when a live or
 recorded frame supplies `lateral_m`. Older recordings omit that field.
 
+Set `body_trials=True` alongside `body_controls=True` for a compatible Mac
+mini worker. Select **Ant** or **Humanoid**, change the sliding friction
+coefficient (0.4, 0.7, 1.0 or 1.3) or torso payload (0%, 2%, 5% or 10% of
+unloaded mass) and choose **Load**. The defaults are 1.0 and no payload.
+Humanoid also offers a single lateral impulse of −15 or +15 N·s at environment
+step 40. Leave it off for an unperturbed comparison. On **Control**, compare
+the requested **Y impulse** against **Applied Y** for the selected frame.
+Only the frame containing the push shows a nonzero applied impulse. **Effort
+RMS** summarizes actuator commands across all joints and steps up to the
+cursor. These measurements are also available when replaying a recording.
+
+To try Ant's experimental **Stride** feedback, set effort to 60% manually.
+The policy uses heading and lateral motion to correct drift. Save a run, then
+compare it with the original gait at the same seed, effort, friction and load.
+The worker must report `friction`, `payload`, `payload_kg`, `control_rms`,
+`impulse_y` and `applied_y` on each trial frame. Both impulse fields are zero
+for Ant. Trial settings stay hidden on remote hosts and older installations.
+
 The optional `previews` directory contains trusted pairs of `<key>.json`
 and `<key>.mp4`. Use lower-case letters, numbers and hyphens for keys. The
 manifest contains key, title, sensors, count and fps. The server indexes them
@@ -161,6 +179,13 @@ test a gradual rotation of the Humanoid observation over the first 200
 environment steps. The experimental policy uses the same verified TQC
 weights. Compare signed lateral displacement, forward travel and falls
 against **TQC · Run** at the same seed. The original TQC remains the default.
+
+With body trials enabled, advertise `tqc-soft` or `tqc-ballast` alongside
+`tqc` to expose two experimental variants. **TQC · Soft start** blends the
+heading correction over 100 steps and reduces actions to 80% for the first
+10 steps. **TQC · Payload compensation** estimates added torso mass from the
+observation, adjusts inputs and scales actions. Compare against the original
+TQC using identical conditions. All variants use the same verified weights.
 
 ### Registered depth playback
 
