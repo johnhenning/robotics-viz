@@ -98,6 +98,7 @@ class Session:
         library: Library,
         targets: dict[str, Target] | None = None,
     ) -> None:
+        self._accepts_options = bool(targets)
         self.targets: dict[str, Target] = targets or {
             "Mac mini": lambda mode, seed, opts: factory(mode, seed)
         }
@@ -156,6 +157,8 @@ class Session:
                 raise ValueError("Invalid scenario setting")
         if opts["policy"] not in ("passive", "wave", "pulse"):
             raise ValueError("Invalid control signal")
+        if not self._accepts_options and opts != DEFAULTS:
+            raise ValueError("The two-argument factory cannot apply custom options")
         opts["delay"] = int(opts["delay"])
         episode = self.targets[host](mode, seed, opts.copy())
         try:
@@ -215,6 +218,27 @@ class Session:
                 frame=self.frames[-1],
             )
 
+    def _manual_step(self, req: Record) -> None:
+        """Publish a failed manual step to all clients while holding the command lock."""
+        if self.frames[-1].get("done") or self.error:
+            raise ValueError("Reset the episode first")
+        try:
+            if req["op"] == "intervene":
+                change = getattr(self.episode, "intervene", None)
+                if not change or not isinstance(req.get("command"), str):
+                    raise ValueError("Pause a local cart first")
+                change(req["command"])
+            self.advance()
+        except Exception as exc:
+            # Edit validation may reject a command before physics advances.
+            # An exception during advance always marks the worker as failed.
+            if self.error or not isinstance(exc, ValueError):
+                self.error = True
+                self.running = False
+                self.sequence += 1
+                self.lock.notify_all()
+            raise
+
     def command(self, req: Record) -> Record:
         with self.lock:
             op = req.get("op")
@@ -236,19 +260,8 @@ class Session:
                     self.running = True
                 elif op == "pause":
                     self.running = False
-                elif op == "intervene" and not self.running:
-                    change = getattr(self.episode, "intervene", None)
-                    if (
-                        not change
-                        or self.frames[-1].get("done")
-                        or self.error
-                        or not isinstance(req.get("command"), str)
-                    ):
-                        raise ValueError("Pause a local cart first")
-                    change(req["command"])
-                    self.advance()
-                elif op == "step" and not self.running:
-                    self.advance()
+                elif op in ("intervene", "step") and not self.running:
+                    self._manual_step(req)
                 elif (
                     op == "speed"
                     and type(req.get("speed")) in (int, float)

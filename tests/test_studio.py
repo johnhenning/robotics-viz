@@ -235,3 +235,81 @@ def test_local_intervention_and_deadline(tmp_path: Path) -> None:
     assert frame["tick"] == 1 and "missed" not in frame
     session.advance(0.0)
     assert session.frames[-1]["missed"]
+
+
+@pytest.mark.parametrize("op,command", [("step", ""), ("intervene", "east"), ("intervene", "fail")])
+def test_manual_worker_failure_wakes_waiters(tmp_path: Path, op: str, command: str) -> None:
+    from threading import Event
+
+    class Failing(Fixture):
+        def intervene(self, change: str) -> None:
+            if change == "fail":
+                raise TimeoutError
+            if change != "east":
+                raise ValueError
+
+        def step(self) -> Record:
+            if self.i:
+                raise ValueError("Worker failed during step")
+            return super().step()
+
+    session = Session(Failing, Library(tmp_path))
+    with pytest.raises(ValueError):
+        session.command(dict(op="intervene", generation=1, command="invalid"))
+    assert not session.error and session.sequence == 0
+    ready = Event()
+    messages = []
+
+    def listen() -> None:
+        with session.lock:
+            ready.set()
+            if session.lock.wait(timeout=2):
+                messages.append(session.state())
+
+    listener = Thread(target=listen)
+    listener.start()
+    assert ready.wait(timeout=2)
+    with pytest.raises(TimeoutError if command == "fail" else ValueError):
+        session.command(dict(op=op, generation=1, command=command))
+    listener.join(timeout=3)
+    assert messages == [session.state()]
+    assert session.sequence == 1 and session.error and not session.running
+    assert len(session.frames) == 1
+    with pytest.raises(ValueError):
+        session.command(dict(op="step", generation=1))
+    assert session.sequence == 1
+    reset = session.command(dict(op="reset", mode="traffic", seed=1, generation=1))
+    assert reset["sequence"] == 2 and not reset["error"]
+
+
+def test_clock_worker_failure_publishes_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Failing(Fixture):
+        def step(self) -> Record:
+            if self.i:
+                raise TimeoutError
+            return super().step()
+
+    session = Session(Failing, Library(tmp_path))
+    session.command(dict(op="start", generation=1))
+
+    def stop_when_idle(predicate: object) -> None:
+        raise StopIteration
+
+    monkeypatch.setattr(session.lock, "wait_for", stop_when_idle)
+    with pytest.raises(StopIteration):
+        session.clock()
+    assert session.error and not session.running and session.sequence == 2
+
+
+def test_legacy_factory_rejects_ignored_options(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    session = Session(Fixture, Library(tmp_path))
+    for change in ({"controller": "mpc"}, {"dropout": 1}, {"goal": 1.4}):
+        with pytest.raises(ValueError, match="factory"):
+            session.reset("changed", 9, options={**DEFAULTS, **change})
+    assert session.generation == 1 and session.options == DEFAULTS
+    session.reset("changed", 9, options=DEFAULTS)
+    assert session.generation == 2
