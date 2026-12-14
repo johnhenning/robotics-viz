@@ -1378,6 +1378,25 @@ body.expanded {
 #auditReason {
   margin: 6px 0;
 }
+#modelAudit {
+  border-top: 1px solid #c6e1dc;
+  padding-top: 10px;
+  margin: 10px 0;
+}
+#modelAudit dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 8px 0 0;
+}
+#modelAudit dt {
+  color: #456461;
+  font-size: 12px;
+}
+#modelAudit dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
 #auditTools {
   display: flex;
   flex-wrap: wrap;

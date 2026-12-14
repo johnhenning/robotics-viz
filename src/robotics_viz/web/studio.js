@@ -1101,10 +1101,32 @@ function trace(frames, label, value) {
   c.fillStyle = c.strokeStyle;
   c.fill();
 }
+const providerNames = new Map([
+  ["openai", "OpenAI"],
+  ["anthropic", "Anthropic"],
+  ["test", "Test"],
+  ["injected", "Injected"],
+]);
 function agentName(frame) {
+  if (replay && frame.reasoning === "model") {
+    const provider = frame.agent?.model?.provider;
+    return (providerNames.get(provider) ?? "Recorded") + " model";
+  }
   if (frame.reasoning === "apple" && frame.agent?.policy === "apple")
     return "Apple on-device model";
   return frame.reasoning === "agent" ? "Lookahead agent" : "Recorded agent";
+}
+function inspectModel(model) {
+  // The recording contains cumulative usage at each tick, including fallback decisions.
+  $("modelAudit").hidden = !model;
+  if (!model) return;
+  const count = (n) => Number.isSafeInteger(n) && n >= 0 ? String(n) : "—";
+  $("modelProvider").textContent = providerNames.get(model.provider) ?? model.provider ?? "—";
+  $("modelName").textContent = model.name ?? "—";
+  $("modelStatus").textContent = model.status ?? "—";
+  $("modelCalls").textContent = count(model.calls) + " / " + count(model.limit);
+  $("modelInput").textContent = count(model.input_tokens);
+  $("modelOutput").textContent = count(model.output_tokens);
 }
 function inspectAudit(f, meta) {
   const panel = $("audit");
@@ -1117,6 +1139,7 @@ function inspectAudit(f, meta) {
   if (!["control", "reasoning"].includes(page)) return true;
   panel.hidden = false;
   const agent = f.agent;
+  inspectModel(replay && f.reasoning === "model" ? agent?.model : null);
   const actual = Math.hypot(...audit.velocity);
   const scale = Math.max(1.45, audit.requested_mps, actual);
   $("auditMode").textContent = audit.mode === "supervised" ? "Supervised" : "Legacy check";

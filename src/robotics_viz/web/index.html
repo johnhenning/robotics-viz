@@ -189,6 +189,17 @@
           <div class="auditDecision">
             <strong id="auditAction"></strong>
             <div id="auditReason"></div>
+            <div id="modelAudit" hidden>
+              <strong>Recorded usage through this frame</strong>
+              <dl>
+                <div><dt>Provider</dt><dd id="modelProvider"></dd></div>
+                <div><dt>Model</dt><dd id="modelName"></dd></div>
+                <div><dt>Calls / limit</dt><dd id="modelCalls"></dd></div>
+                <div><dt>Status</dt><dd id="modelStatus"></dd></div>
+                <div><dt>Input tokens</dt><dd id="modelInput"></dd></div>
+                <div><dt>Output tokens</dt><dd id="modelOutput"></dd></div>
+              </dl>
+            </div>
             <div id="auditTools"></div>
             <details id="toolEvidence" hidden>
               <summary>Tool results</summary>

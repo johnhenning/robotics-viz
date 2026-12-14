@@ -189,3 +189,11 @@ inspect the decision history, policy, tools and expandable tool results.
 Save and scrub a recording to inspect both views at one point in time.
 Older recordings without an audit retain their original telemetry and show
 the missing audit explicitly. Simulation checks provide no hardware guarantee.
+
+For imported offline model runs, **Reasoning** and **Control** show the
+recorded provider, model, status, cumulative call count and limit, and
+input and output tokens through the selected frame. Check the reason and
+tool results to distinguish a model decision from a fallback. Scrubbing
+reads the recorded values locally. Studio has no live model selection and
+does not contact providers. Older Apple recordings retain their on-device
+label without inferred token counts.
