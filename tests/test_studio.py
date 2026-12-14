@@ -570,3 +570,41 @@ def test_heading_availability_and_inherited_options(tmp_path: Path) -> None:
         assert session.options["policy"] == "passive"
         if host == "Testbench" or mode == "crossing":
             assert "backend" not in session.options
+
+
+def test_tqc_ramp_requires_local_support_and_base_policy(tmp_path: Path) -> None:
+    from robotics_viz.studio import DEFAULTS
+
+    class Local(Fixture):
+        def __init__(self, mode: str, seed: int, options: Record) -> None:
+            super().__init__(mode, seed)
+            self.options = options
+
+        def step(self) -> Record:
+            return dict(
+                super().step(),
+                decision=self.options["policy"],
+                backend=self.options.get("backend"),
+                actor_sha256="verified" if self.options.get("backend") else None,
+            )
+
+    library = Library(tmp_path)
+    targets: dict[str, Target] = {"Mac mini": Local, "Testbench": Local}
+    policies = ["tqc", "tqc-ramp"]
+    opts = dict(DEFAULTS, policy="tqc-ramp")
+    for names, enabled in ((policies, False), (["tqc"], True), (["tqc-ramp"], True)):
+        old = Session(Fixture, library, targets, names, body_controls=enabled)
+        assert "tqc-ramp" not in old.state()["policies"]
+        with pytest.raises(ValueError, match="Invalid control signal"):
+            old.reset("humanoid", 41, options=opts)
+    session = Session(Fixture, library, targets, policies, body_controls=True)
+    assert session.state()["policies"] == policies
+    for mode, host in (("ant", "Mac mini"), ("humanoid", "Testbench")):
+        session.reset("humanoid", 41, "Mac mini", opts)
+        assert session.options == dict(opts, backend="cpp")
+        generation = session.generation
+        with pytest.raises(ValueError, match="Invalid control signal"):
+            session.reset(mode, 41, host, opts)
+        assert session.generation == generation
+        session.reset(mode, 41, host)
+        assert session.options["policy"] == "passive"
