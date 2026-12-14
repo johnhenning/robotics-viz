@@ -46,6 +46,9 @@ uv run --no-sync pytest -q
 uv build --wheel
 ```
 
+With Chrome installed, run `uv run --locked --group browser pytest -q tests/test_browser.py`
+to exercise live and recorded history navigation on loopback at desktop and phone widths.
+
 Use NumPy 2 and Rerun SDK 0.33.1 with the matching locked CLI for recording
 and verification. The pose transform and 0.1 m axes are logged together.
 

@@ -96,7 +96,7 @@ function draftMode() {
   if ($("environment").value !== "warehouse") return $("environment").value;
   return bodies.includes(selected) ? "crossing" : selected;
 }
-for (const id of ["host", "environment", ...choices]) $(id).onchange = settings;
+for (const id of ["host", ...choices]) $(id).onchange = settings;
 $("environment").onchange = () => {
   if (draftMode() === "humanoid" && live?.policies?.includes("tqc")) $("policy").value = "tqc";
   settings();
@@ -200,7 +200,7 @@ function showStudio() {
   pressed($("datasets"), false);
 }
 const video = $("video");
-let previews = [];
+let previews = [], previewRequest = 0;
 function selectPreview() {
   const row = previews[$("sequence").selectedIndex];
   if (!row) return;
@@ -229,7 +229,7 @@ for (const [id, dir] of [
         row.fps;
   };
 async function showDatasets() {
-  const request = ++requestId;
+  const request = ++previewRequest;
   playing = false;
   $("studio").hidden = true;
   $("media").hidden = false;
@@ -240,7 +240,7 @@ async function showDatasets() {
   $("dataStatus").textContent = "Loading sensor previews…";
   try {
     const rows = await get("/api/datasets");
-    if (request !== requestId) return;
+    if (request !== previewRequest) return;
     previews = rows;
     panel.hidden = !rows.length;
     $("dataStatus").textContent = rows.length
@@ -251,7 +251,7 @@ async function showDatasets() {
     if (rows.some((r) => r.key === previous)) $("sequence").value = previous;
     else selectPreview();
   } catch {
-    if (request === requestId) {
+    if (request === previewRequest) {
       panel.hidden = true;
       $("dataStatus").textContent = "Sensor previews unavailable. Choose Datasets to retry.";
     }
@@ -532,8 +532,6 @@ $("speed").onchange = (e) => {
   }
 };
 function changeView(record = null, initial = 0) {
-  if (page === "datasets") navigate("simulation");
-  showStudio();
   $("launcher").hidden = !!record;
   requestId++;
   replay = record;
@@ -544,8 +542,8 @@ function changeView(record = null, initial = 0) {
   document.body.classList.toggle("recorded", !!record);
   $("settings").hidden = $("snapshot").hidden = !!record;
   $("collection").hidden = $("export").hidden = !record;
-  pressed($("live"), !record);
-  pressed($("library"), !!record);
+  pressed($("live"), page !== "datasets" && !record);
+  pressed($("library"), page !== "datasets" && !!record);
   if (record) $("export").href = base + "/api/recordings/" + record.meta.id;
   settings();
   paint();
@@ -617,7 +615,10 @@ $("library").onclick = async () => {
     notify("Library unavailable. Try reconnecting.");
   }
 };
-$("live").onclick = () => changeView();
+$("live").onclick = () => {
+  if (page === "datasets") navigate("simulation");
+  changeView();
+};
 for (const id of ["iso", "flat"])
   $(id).onclick = () => {
     pressed($("iso"), id === "iso");
@@ -928,10 +929,10 @@ function navigate(key, push = true) {
     else a.removeAttribute("aria-current");
   }
   if (key === "datasets") {
-    pinCursor();
+    requestId++;
     return showDatasets();
   }
-  if ($("media").hidden === false) requestId++;
+  previewRequest++;
   showStudio();
   pressed($("live"), !replay);
   pressed($("library"), !!replay);
@@ -939,9 +940,13 @@ function navigate(key, push = true) {
   paint();
 }
 function locate() {
+  // History entries without a cursor select live mode, even during a pending load.
+  requestId++;
   const hash = location.hash.match(/^#run=([a-f0-9]{24})&frame=([0-9]{1,3})$/);
   navigate(location.pathname.slice(base.length).replace(/^\/+|\/+$/g, ""), false);
-  if (hash && page !== "datasets") {
+  if (!hash) {
+    if (replay) changeView();
+  } else {
     if (replay?.meta.id === hash[1]) seek(Math.min(Number(hash[2]), replay.frames.length - 1));
     else openRun(hash[1], Number(hash[2]));
   }
