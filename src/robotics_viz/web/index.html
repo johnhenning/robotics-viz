@@ -49,11 +49,44 @@
           ><button id="library" aria-pressed="false">
             <svg><use href="#folder" /></svg>Recordings<span id="count"></span>
           </button>
+          <button id="datasets" aria-pressed="false">
+            <svg><use href="#layers" /></svg>Datasets
+          </button>
         </nav>
         <div id="connection"><i></i><span id="network">Connecting</span></div>
       </div>
     </header>
-    <main class="shell">
+    <main class="shell" id="media" hidden>
+      <div class="intro">
+        <div>
+          <div class="kicker">SENSOR PLAYBACK</div>
+          <h1 id="dataTitle">Datasets</h1>
+        </div>
+      </div>
+      <section class="card dataPanel">
+        <select id="sequence" aria-label="Sensor sequence"></select>
+        <p id="streams"></p>
+        <video
+          id="video"
+          playsinline
+          controls
+          preload="metadata"
+          aria-label="Paired sensor preview"
+        ></video>
+        <div class="buttons">
+          <button class="secondary" id="previous">−1 frame</button
+          ><button id="next" class="secondary">+1 frame</button>
+          <select aria-label="Preview speed" id="videoSpeed">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+          </select>
+        </div>
+        <p id="previewInfo">Read-only previews · nearest sensor frames at 10 Hz</p>
+      </section>
+    </main>
+    <main class="shell" id="studio">
       <div class="intro">
         <div>
           <div class="kicker" id="subtitle">SIMULATION STUDIO</div>
@@ -65,6 +98,15 @@
         <a class="secondary" id="export" download hidden
           ><svg><use href="#download" /></svg>JSON</a
         >
+      </div>
+      <div class="launcher" id="launcher">
+        <label>Run on<select id="host" disabled></select></label>
+        <label
+          >Environment<select id="environment">
+            <option value="warehouse">Warehouse</option>
+          </select></label
+        >
+        <button id="load" class="secondary" disabled>Load</button>
       </div>
       <div class="layout">
         <section class="player" aria-label="Simulation player" id="player">
@@ -125,8 +167,41 @@
         </section>
         <aside>
           <section class="card" id="settings">
-            <h2>Scenario</h2>
+            <h2 id="settingTitle">Scenario</h2>
             <div class="choice" id="modes"></div>
+            <div id="navOptions" class="parameters">
+              <label
+                >Goal lane<select id="goal">
+                  <option value="1.4">Left</option>
+                  <option value="0">Center</option>
+                  <option value="-1.4">Right</option>
+                </select></label
+              >
+              <label
+                >Speed limit<select id="cap">
+                  <option value="0.65">0.65 m/s</option>
+                  <option value="1.05">1.05 m/s</option>
+                  <option value="1.45">1.45 m/s</option>
+                </select></label
+              >
+            </div>
+            <div id="bodyOptions" class="parameters" hidden>
+              <p>Open-loop signal, no trained policy. An unstable body may fall.</p>
+              <label
+                >Signal<select id="policy">
+                  <option value="passive">Passive</option>
+                  <option value="wave">Sine wave</option>
+                  <option value="pulse">First joint pulse</option>
+                </select></label
+              >
+              <label
+                >Effort<select id="effort">
+                  <option value="0.1">10%</option>
+                  <option value="0.3">30%</option>
+                  <option value="0.6">60%</option>
+                </select></label
+              >
+            </div>
             <div class="seed">
               <label for="seed">Random seed</label
               ><input
@@ -178,7 +253,8 @@
         </section>
       </div>
       <footer>
-        <span id="source">Mac mini · MuJoCo</span><span>30 Hz simulation · 300 Hz physics</span>
+        <span id="source">Mac mini · MuJoCo</span
+        ><span id="timing">30 Hz simulation · 300 Hz physics</span>
       </footer>
     </main>
     <div id="notice" role="status" hidden></div>

@@ -143,3 +143,55 @@ def test_proxy_mount_stream_and_saved_run(tmp_path: Path) -> None:
             stream.close()
             http.shutdown()
             worker.join()
+
+
+def test_selected_target_and_failure_recovery(tmp_path: Path) -> None:
+    def worker(mode: str, seed: int, options: Record) -> Fixture:
+        if seed == 5:
+            raise TimeoutError
+        return Fixture(mode, seed)
+
+    session = Session(Fixture, Library(tmp_path), {"Local": worker, "Bench": worker})
+    req = dict(op="reset", generation=1, mode="ant", seed=42, target="Bench")
+    for key, value in [("target", "unknown"), ("options", {"policy": "test"}), ("mode", "unknown")]:
+        with pytest.raises(ValueError):
+            session.command({**req, key: value})
+    with pytest.raises(TimeoutError):
+        session.command({**req, "seed": 5})
+    assert session.state()["target"] == "Local"
+    assert session.command(req)["target"] == "Bench"
+    meta = session.command(dict(op="save", generation=2))
+    assert meta["source"] == "Bench" and meta["mode"] == "ant"
+    assert meta["options"]["policy"] == "passive"
+
+
+def test_preview_byte_ranges_and_allowlist(tmp_path: Path) -> None:
+    session = Session(Fixture, Library(tmp_path / "runs"))
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "pair.json").write_text('{"key":"pair"}')
+    (media / "pair.mp4").write_bytes(b"0123456789")
+    (media / "private.mp4").write_bytes(b"private")
+    with server(session, 0, previews=media) as http:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            for name, span, status, data in [
+                ("pair", "bytes=1-3", 206, b"123"),
+                ("pair", "bytes=-2", 206, b"89"),
+                ("pair", "bytes=9-", 206, b"9"),
+                ("pair", "bytes=30-", 416, b""),
+                ("private", "bytes=0-", 404, None),
+            ]:
+                c = HTTPConnection("127.0.0.1", http.server_port, timeout=3)
+                try:
+                    c.request("GET", "/api/datasets/" + name, headers={"Range": span})
+                    response = c.getresponse()
+                    assert response.status == status
+                    if data is not None:
+                        assert response.read() == data
+                finally:
+                    c.close()
+        finally:
+            http.shutdown()
+            worker.join()
