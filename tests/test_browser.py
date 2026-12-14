@@ -967,3 +967,131 @@ def test_body_trials(tmp_path: Path, width: int, locomotion: bool) -> None:
         finally:
             http.shutdown()
             worker.join()
+
+
+class Road(Cart):
+    def __init__(self, mode: str, seed: int, options: Record) -> None:
+        super().__init__(mode, seed, options)
+        self.mode = mode
+
+    def step(self) -> Record:
+        self.tick += 1
+        x = self.tick / 3
+        ego = dict(id="ego", kind="ego", x=x, y=-1.8, yaw=0, speed=10, length=4.5, width=1.8)
+        traffic = [
+            dict(ego, id="lead", kind="car", x=12 + x, speed=8),
+            dict(
+                ego, id="walker", kind="person", x=6, y=1, yaw=1.57, speed=1, length=0.6, width=0.6
+            ),
+        ]
+        road = dict(
+            mode=self.mode,
+            **self.options,
+            ego=ego,
+            actors=traffic,
+            signal="green" if self.mode == "city" else "none",
+            goal_x=100,
+            accel=-1.0,
+            steering=0.02,
+            target_speed=8.0,
+            path=[[x, -1.8], [x + 22, -1.8]],
+        )
+        return dict(
+            road=road,
+            backend="cpp",
+            decision="follow",
+            clearance=7.5,
+            tick=self.tick,
+            limit=590,
+            t=self.tick / 30,
+            dt=1 / 30,
+            ms=0.2,
+            done=None,
+        )
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_driving_live_and_recorded(tmp_path: Path, width: int) -> None:
+    from robotics_viz.studio import DRIVING
+
+    api = pytest.importorskip("playwright.sync_api")
+    library = Library(tmp_path)
+
+    def local(mode: str, seed: int, options: Record) -> Cart:
+        return (Road if mode in DRIVING else Cart)(mode, seed, options)
+
+    session = Session(
+        lambda m, s: Body(), library, {"Mac mini": local, "Testbench": Cart}, driving=True
+    )
+    with server(session, 0) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(
+                viewport={"width": width, "height": 900}, is_mobile=width == 390
+            )
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            base = f"http://127.0.0.1:{http.server_port}"
+            page.goto(base + "/simulation")
+            page.wait_for_selector("#details dd")
+            assert not page.is_visible("#roadOptions")
+            page.select_option("#host", "Testbench")
+            for i, mode in enumerate(DRIVING):
+                page.select_option("#environment", mode)
+                assert page.input_value("#host") == "Mac mini" and page.is_disabled("#host")
+                assert not page.is_visible("#navOptions") and not page.is_visible("#bodyOptions")
+                profile, density = ("normal", "standard") if i % 2 else ("cautious", "busy")
+                page.select_option("#profile", profile)
+                page.select_option("#density", density)
+                with page.expect_response("**/api/control") as reset:
+                    page.click("#load")
+                state = reset.value.json()
+                assert state["mode"] == mode and state["target"] == "Mac mini"
+                assert state["options"] == {"profile": profile, "traffic": density}
+                title = page.inner_text(f'#environment option[value="{mode}"]')
+                api.expect(page.locator("#focusTitle")).to_have_text(title)
+                assert page.is_disabled("#jog button") and not page.is_visible("#rays")
+                assert page.input_value("#timeline") == "0"
+                assert page.inner_text("#velocity") == "36.0"
+                assert density in page.inner_text("#details")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            scene = page.locator("#scene")
+
+            def pixels() -> str:
+                return scene.evaluate("canvas => canvas.toDataURL()")
+
+            initial = pixels()
+            page.click("#flat")
+            assert pixels() != initial
+            for selector in ("#route", "#forecast", "#roadLabels"):
+                before = pixels()
+                page.uncheck(selector)
+                assert pixels() != before
+                page.check(selector)
+            page.click("#stepOnce")
+            api.expect(page.locator("#timeline")).to_have_value("1")
+            page.click("#snapshot")
+            page.wait_for_selector('#notice:has-text("Saved")')
+            saved = library.catalog()[0]
+            assert saved["mode"] == "braking" and saved["options"] == session.options
+            page.select_option("#environment", "warehouse")
+            assert page.is_enabled("#host") and not page.is_visible("#roadOptions")
+            page.select_option("#host", "Testbench")
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.click("#load")
+            page.wait_for_selector('#subtitle:has-text("TESTBENCH")')
+            page.goto(base + f"/control#run={saved['id']}&frame=0")
+            page.wait_for_selector('body.recorded #details:has-text("cautious")')
+            page.click("#stepOnce")
+            assert page.url.endswith(f"#run={saved['id']}&frame=1")
+            assert page.input_value("#timeline") == "1"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert session.mode == "crossing" and session.target == "Testbench"
+            assert not errors
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()

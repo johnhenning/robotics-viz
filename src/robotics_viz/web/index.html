@@ -252,7 +252,11 @@
               ><button id="flat" aria-pressed="false">Top</button>
             </div>
             <span id="distance" hidden></span>
-            <div class="legend">
+            <div class="legend" id="roadLegend" hidden>
+              <span><b></b>Ego car</span><span><b></b>Route</span><span><b></b>Forecast</span>
+              <span><b></b>People</span>
+            </div>
+            <div class="legend" id="cartLegend">
               <span><b></b>Robot</span><span><b></b>Goal</span><span><b></b>Agent</span
               ><span><b></b>Obstacle</span>
             </div>
@@ -298,6 +302,17 @@
           <section class="card" id="settings">
             <h2 id="settingTitle">Scenario</h2>
             <div class="choice" id="modes"></div>
+            <div id="roadOptions" class="parameters" hidden>
+              <p id="roadNote"></p>
+              <label>Driver<select id="profile">
+                <option value="normal">Normal</option>
+                <option value="cautious">Cautious</option>
+              </select></label>
+              <label>Traffic<select id="density">
+                <option value="standard">Standard</option>
+                <option value="busy">Busy</option>
+              </select></label>
+            </div>
             <div id="navOptions" class="parameters">
               <label
                 >Goal lane<select id="goal">
@@ -501,6 +516,7 @@
               <label><input type="checkbox" id="route" checked />Route</label>
               <label><input type="checkbox" id="forecast" checked />Forecasts</label>
               <label><input type="checkbox" id="prior" checked />Prior map</label>
+              <label hidden><input type="checkbox" id="roadLabels" checked />Labels</label>
             </div>
           </section>
         </aside>
