@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#111c2c" />
+    <title>Simulation Studio · Robotics Lab</title>
+    <link rel="stylesheet" href="/studio.css" />
+    <script defer src="/studio.js"></script>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+      <symbol id="play" viewBox="0 0 24 24">
+        <path d="M6 4L20 12 6 20Z" fill="currentColor" />
+      </symbol>
+      <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4" /></symbol>
+      <symbol id="reset" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6" /></symbol>
+      <symbol id="step" viewBox="0 0 24 24"><path d="M5 5l10 7-10 7ZM19 5v14" /></symbol>
+      <symbol id="save" viewBox="0 0 24 24">
+        <path d="M5 4h11l4 4v12H4V4h1zm3 0v6h7V4M8 20v-6h8v6" />
+      </symbol>
+      <symbol id="camera" viewBox="0 0 24 24">
+        <rect x="2" y="5" width="14" height="14" rx="3" />
+        <path d="m16 10 6-4v12l-6-4" />
+      </symbol>
+      <symbol id="folder" viewBox="0 0 24 24"><path d="M3 5h7l2 2h9v12H3zM3 10h18" /></symbol>
+      <symbol id="expand" viewBox="0 0 24 24">
+        <path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5" />
+      </symbol>
+      <symbol id="layers" viewBox="0 0 24 24">
+        <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+      </symbol>
+      <symbol id="download" viewBox="0 0 24 24">
+        <path d="M12 3v12m-5-5 5 5 5-5M3 16v5h18v-5" />
+      </symbol>
+    </svg>
+    <header>
+      <div class="shell top">
+        <a href="/" class="wordmark" aria-label="Home" title="Home"
+          ><svg class="brand" viewBox="0 0 36 36" aria-hidden="true">
+            <path fill="#3163ea" d="m18 1 16 9-16 9-16-9z" />
+            <path fill="#183c9a" d="m2 14 14 8v13L2 27z" />
+            <path fill="#52abd8" d="m34 14-14 8v13l14-8z" /></svg
+          >Robotics Lab</a
+        >
+        <nav aria-label="View">
+          <button id="live" aria-pressed="true">
+            <svg><use href="#camera" /></svg>Live</button
+          ><button id="library" aria-pressed="false">
+            <svg><use href="#folder" /></svg>Recordings<span id="count"></span>
+          </button>
+        </nav>
+        <div id="connection"><i></i><span id="network">Connecting</span></div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="intro">
+        <div>
+          <div class="kicker" id="subtitle">SIMULATION STUDIO</div>
+          <h1 id="title">Warehouse crossing</h1>
+        </div>
+        <button class="secondary" id="snapshot">
+          <svg><use href="#save" /></svg><span>Save run</span>
+        </button>
+        <a class="secondary" id="export" download hidden
+          ><svg><use href="#download" /></svg>JSON</a
+        >
+      </div>
+      <div class="layout">
+        <section class="player" aria-label="Simulation player" id="player">
+          <div class="view" id="view">
+            <canvas
+              id="scene"
+              aria-label="Cart, lidar returns, tracked obstacles, route and destination in a simulated ten-metre corridor"
+            ></canvas>
+            <div class="hud">
+              <span id="status"><i></i><span id="phase">Waiting</span></span
+              ><span id="clock">0.00 s</span>
+            </div>
+            <div class="perspectives">
+              <button id="iso" aria-pressed="true">3D</button
+              ><button id="flat" aria-pressed="false">Top</button>
+            </div>
+            <div class="legend">
+              <span><b></b>Robot</span><span><b></b>Goal</span><span><b></b>Agent</span
+              ><span><b></b>Obstacle</span>
+            </div>
+            <button class="expand" id="expandView" aria-label="Expand view" title="Expand view">
+              <svg><use href="#expand" /></svg>
+            </button>
+          </div>
+          <div class="transport">
+            <div class="scrub">
+              <span id="time">0.00</span
+              ><input
+                type="range"
+                min="0"
+                step="1"
+                max="540"
+                value="0"
+                id="timeline"
+                aria-label="Recording position"
+                disabled
+              /><span id="total">18 s</span>
+            </div>
+            <div class="buttons">
+              <button id="toggle" class="primary" disabled>
+                <svg><use href="#play" /></svg><span>Start</span>
+              </button>
+              <button class="icon" id="stepOnce" aria-label="Step one frame" title="Step one frame">
+                <svg><use href="#step" /></svg>
+              </button>
+              <button class="icon" id="restart" aria-label="Reset" title="Reset">
+                <svg><use href="#reset" /></svg>
+              </button>
+              <span class="frames" id="frame">Frame 0</span
+              ><select id="speed" aria-label="Simulation speed">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="2">2×</option>
+              </select>
+            </div>
+          </div>
+        </section>
+        <aside>
+          <section class="card" id="settings">
+            <h2>Scenario</h2>
+            <div class="choice" id="modes"></div>
+            <div class="seed">
+              <label for="seed">Random seed</label
+              ><input
+                id="seed"
+                type="number"
+                min="0"
+                max="999999"
+                step="1"
+                inputmode="numeric"
+                value="41"
+              /><button
+                class="secondary"
+                id="apply"
+                title="Reset with selected scenario and seed"
+                disabled
+              >
+                Apply
+              </button>
+            </div>
+          </section>
+          <section class="card" id="collection" hidden>
+            <h2>Recorded runs</h2>
+            <select id="filter" aria-label="Filter by source"></select>
+            <div id="runs"></div>
+          </section>
+          <section class="card display">
+            <h2>
+              <svg><use href="#layers" /></svg>Map layers
+            </h2>
+            <div class="options">
+              <label><input type="checkbox" id="rays" checked />LiDAR</label>
+              <label><input type="checkbox" id="route" checked />Route</label>
+              <label><input type="checkbox" id="forecast" checked />Forecasts</label>
+              <label><input type="checkbox" id="prior" checked />Prior map</label>
+            </div>
+          </section>
+        </aside>
+        <section class="card metrics">
+          <div class="row">
+            <h2>Telemetry</h2>
+            <strong id="decision">Waiting</strong>
+          </div>
+          <div class="stats">
+            <div><small>Command speed</small><output id="velocity">—</output> <em>m/s</em></div>
+            <div><small>Clearance</small><output id="clearance">—</output> <em>m</em></div>
+            <div><small>Pose error</small><output id="error">—</output> <em>cm</em></div>
+            <div><small>Tick compute</small><output id="latency">—</output> <em>ms</em></div>
+          </div>
+        </section>
+      </div>
+      <footer>
+        <span id="source">Mac mini · MuJoCo</span><span>30 Hz simulation · 300 Hz physics</span>
+      </footer>
+    </main>
+    <div id="notice" role="status" hidden></div>
+  </body>
+</html>
