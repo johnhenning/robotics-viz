@@ -149,6 +149,8 @@ function drawBody(f, mode) {
     ctx = canvas.getContext("2d"),
     w = canvas.clientWidth,
     h = canvas.clientHeight;
+  // A layout change can collapse the canvas before the next ResizeObserver frame.
+  if (!w || !h) return;
   const dpr = Math.min(3, window.devicePixelRatio || 1);
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
     canvas.width = Math.round(w * dpr);
@@ -158,7 +160,8 @@ function drawBody(f, mode) {
   const flat = $("flat").getAttribute("aria-pressed") === "true";
   const human = mode === "humanoid",
     swimmer = mode === "swimmer";
-  const s = Math.min(w / (swimmer ? 4.5 : 3.5), (h - 80) / (human ? 2.3 : swimmer ? 2.1 : 2.5));
+  const margin = Math.min(80, h / 3);
+  const s = Math.min(w / (swimmer ? 4.5 : 3.5), (h - margin) / (human ? 2.3 : swimmer ? 2.1 : 2.5));
   const [x0, y0] = f.body;
   function project([x, y, z]) {
     x -= x0;

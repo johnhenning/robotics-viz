@@ -529,6 +529,8 @@ def test_body_controls(tmp_path: Path, width: int, heading: bool) -> None:
                 frame.update(
                     backend=self.options["backend"],
                     decision=self.options["policy"],
+                    segments=[[[0, 0, 0.5], [0, 0, 0.5]]],
+                    radii=[0.25],
                     episode_return=12.25,
                     forward_m=1.25,
                 )
@@ -557,7 +559,16 @@ def test_body_controls(tmp_path: Path, width: int, heading: bool) -> None:
             page.goto(f"http://127.0.0.1:{http.server_port}/control")
             page.wait_for_selector('#details:has-text("C++")')
             assert page.input_value("#bodyBackend") == "cpp"
-            option = '#policy option[value="heading"]'
+            # A sphere projects to a point. Its shadow must keep a positive
+            # radius even during a transiently collapsed layout.
+            page.locator("#scene").evaluate("c => { c.style.height = '32px'; }")
+            page.click("#flat")
+            page.wait_for_function("document.getElementById('scene').height === 32")
+            page.locator("#scene").evaluate("c => { c.style.height = ''; }")
+            page.click("#flat")
+            page.wait_for_function("document.getElementById('scene').height > 80")
+            assert not errors
+            option = "#policy option[value=heading]"
             assert page.is_disabled(option) is not heading
             assert "Lateral" not in page.inner_text("#details")
             if heading:
