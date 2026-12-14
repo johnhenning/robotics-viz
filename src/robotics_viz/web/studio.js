@@ -80,6 +80,14 @@ function options() {
     ...(localBody() ? { backend: $("bodyBackend").value } : {}),
   };
 }
+function bodyPolicyNote(policy) {
+  if (policy === "heading")
+    return "Experimental Ant gait. Torso orientation and angular velocity correct heading. " +
+      "Try 30% effort. Higher effort can increase sideways drift.";
+  if (policy === "gait")
+    return "Experimental gait. High effort can make the simulated body unstable.";
+  return "Open-loop signal. An unstable body may fall.";
+}
 const policyNames = { tqc: "TQC · Run", ppo: "PPO · Hugging Face" };
 function configure(state) {
   const selector = $("policy");
@@ -386,11 +394,12 @@ function settings() {
   $("bodyBackendLabel").hidden = !localBody();
   const gait = selector.querySelector('option[value="gait"]');
   gait.hidden = gait.disabled = !localBody() || humanoid;
-  if (gait.disabled && selector.value === "gait") selector.value = "passive";
-  if (!humanoid && policyNames[selector.value]) selector.value = "passive";
-  const learned = !!policyNames[selector.value];
+  const heading = selector.querySelector('option[value="heading"]');
+  heading.hidden = heading.disabled = !localBody() || !live?.heading_control || draftMode() !== "ant";
   for (const option of selector.querySelectorAll("[data-trained]"))
     option.disabled = option.hidden = !humanoid;
+  if (selector.selectedOptions[0]?.disabled) selector.value = "passive";
+  const learned = !!policyNames[selector.value];
   const label = $("policyLabel");
   if (humanoid && label.parentElement !== $("launcher"))
     $("launcher").insertBefore(label, $("load"));
@@ -402,9 +411,7 @@ function settings() {
         ? "Cloud-Hanh TQC · deterministic running policy."
         : "Hwihwa-Lab PPO · early training checkpoint. Falls are common.") +
       " The policy uses feedback from 348 observations to control 17 joints."
-    : selector.value === "gait"
-      ? "Experimental gait. High effort can make the simulated body unstable."
-      : "Open-loop signal. An unstable body may fall.";
+    : bodyPolicyNote(selector.value);
   $("navOptions").hidden = $("modes").hidden = isBody;
   $("bodyOptions").hidden = !isBody;
   $("settingTitle").textContent = isBody ? "Actuation" : "Scenario";
@@ -1286,6 +1293,10 @@ function inspectAudit(f, meta) {
   return true;
 }
 $("toolEvidence").ontoggle = paint;
+function lateralDisplacement(frame) {
+  const y = frame.lateral_m;
+  return Number.isFinite(y) ? { "Lateral · m": (y > 0 ? "+" : "") + decimal(y) } : {};
+}
 function inspectFrame(f) {
   const frames = replay ? replay.frames.slice(0, index + 1) : observed;
   const meta = replay?.meta ?? live;
@@ -1430,6 +1441,7 @@ function inspectFrame(f) {
             Policy: policyNames[f.decision],
             ...(f.backend ? { "Policy backend": methodNames.get(f.backend) } : {}),
             "Forward · m": decimal(f.forward_m),
+            ...lateralDisplacement(f),
             Steps: f.steps,
             "Episode return": decimal(f.episode_return),
             "Inference / tick · ms": decimal(f.inference_ms),
@@ -1439,12 +1451,14 @@ function inspectFrame(f) {
           "One observation and action per Gymnasium step. Each displayed tick includes up to two steps.",
         );
       return show(
-        f.body ? "Open-loop actuation" : "Planar velocity request",
+        f.body ? (f.decision === "heading" ? "Ant heading feedback" : "Open-loop actuation")
+          : "Planar velocity request",
         f.body
           ? {
               Signal: f.decision,
               ...(f.backend ? { "Policy backend": methodNames.get(f.backend) } : {}),
               ...(Number.isFinite(f.forward_m) ? { "Forward · m": decimal(f.forward_m) } : {}),
+              ...lateralDisplacement(f),
               ...(Number.isFinite(f.episode_return) ? { "Episode return": decimal(f.episode_return) } : {}),
               Effort: meta.options?.effort,
               Steps: f.steps,
@@ -1461,9 +1475,7 @@ function inspectFrame(f) {
             },
         f.body ? reward : ["Command speed · m/s", speed],
         f.body
-          ? f.decision === "gait"
-            ? "Experimental gait. High effort can make the simulated body unstable."
-            : "Open-loop signal for this run."
+          ? bodyPolicyNote(f.decision)
           : "Velocities in map axes · simulated cart only. No safety audit available for this frame.",
       );
   }

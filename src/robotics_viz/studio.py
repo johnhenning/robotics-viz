@@ -128,6 +128,7 @@ class Session:
         *,
         supervision: bool = False,
         body_controls: bool = False,
+        heading_control: bool = False,
         warehouse_methods: MethodOptions | None = None,
     ) -> None:
         if warehouse_methods and not supervision:
@@ -137,6 +138,9 @@ class Session:
             raise ValueError("Supervision requires an options-aware Mac mini target")
         if body_controls and (not targets or "Mac mini" not in targets):
             raise ValueError("Body controls require an options-aware Mac mini target")
+        if heading_control and not body_controls:
+            raise ValueError("Heading control requires body controls")
+        self.heading_control = heading_control
         self.body_controls = body_controls
         self.supervision = supervision
         self.policies = [p for p in ("tqc", "ppo") if targets and p in (policies or [])]
@@ -168,6 +172,13 @@ class Session:
         host = self.target if target is None else target
         local = self.supervision and host == "Mac mini" and mode in MODES
         body = self.body_controls and host == "Mac mini" and mode in BODIES
+        allowed = ["passive", "wave", "pulse"]
+        if mode == "humanoid":
+            allowed.extend(self.policies)
+        if body and mode in ("ant", "swimmer"):
+            allowed.append("gait")
+        if body and mode == "ant" and self.heading_control:
+            allowed.append("heading")
         opts = options
         if opts is None:
             opts = self.options.copy()
@@ -176,7 +187,9 @@ class Session:
                     opts.pop(key, None)
             if self.mode in BODIES and not body:
                 opts.pop("backend", None)
-            if opts["policy"] == "gait" and not (body and mode in ("ant", "swimmer")):
+            if mode in BODIES or host != "Mac mini":
+                opts.update(EXPERIMENT)
+            if opts["policy"] not in allowed:
                 opts["policy"] = "passive"
         methods = self.warehouse_methods if local else {}
         if (
@@ -232,8 +245,7 @@ class Session:
             if type(opts[key]) not in (int, float) or opts[key] not in values:
                 raise ValueError("Invalid scenario setting")
         learned = mode == "humanoid" and opts["policy"] in self.policies
-        gait = body and mode in ("ant", "swimmer") and opts["policy"] == "gait"
-        if not learned and not gait and opts["policy"] not in ("passive", "wave", "pulse"):
+        if opts["policy"] not in allowed:
             raise ValueError("Invalid control signal")
         if not self._accepts_options and opts != DEFAULTS:
             raise ValueError("The two-argument factory cannot apply custom options")
@@ -295,6 +307,7 @@ class Session:
                 targets=list(self.targets),
                 supervision=self.supervision,
                 body_controls=self.body_controls,
+                heading_control=self.heading_control,
                 warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
                 options=self.options,
@@ -635,6 +648,7 @@ def serve(
     experiments: Experiments | None = None,
     supervision: bool = False,
     body_controls: bool = False,
+    heading_control: bool = False,
     warehouse_methods: MethodOptions | None = None,
 ) -> None:
     session = Session(
@@ -644,6 +658,7 @@ def serve(
         policies,
         supervision=supervision,
         body_controls=body_controls,
+        heading_control=heading_control,
         warehouse_methods=warehouse_methods,
     )
     with server(
