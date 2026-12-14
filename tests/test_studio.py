@@ -1114,3 +1114,90 @@ def test_driving_clock_and_recordings(tmp_path: Path) -> None:
     assert session.library.catalog() == [final, early]
     with pytest.raises(ValueError):
         session.library.save("city", 0, frames + [frames[-1]] * 10, "Mac mini")
+
+
+def test_sensor_roads_validate_options_and_replay(tmp_path: Path) -> None:
+    from robotics_viz.studio import ROAD_DEFAULTS
+
+    class SensorWorker(RoadWorker):
+        def step(self) -> Record:
+            f = super().step()
+            if "road" not in f:
+                return f
+            f["stamp_ns"] = f["tick"] * 1_000_000_000 // 30
+            road = f["road"]
+            road["layout"] = dict(
+                scenario="city",
+                junction="T-north",
+                lanes=2,
+                lane=3.6,
+                offset=1,
+                start_x=-12,
+                start_y=-1.8,
+                ramp_start=10,
+                ramp_end=40,
+            )
+            if road["sensing"] != "oracle":
+                track = dict(
+                    id="1",
+                    kind="car",
+                    x=18,
+                    y=0,
+                    vx=2,
+                    vy=0,
+                    age=0,
+                    sigma=0.2,
+                    future=[[19, 0], [20, 0], [22, 0]],
+                )
+                road["sensor"] = dict(
+                    pose=[0, 0, 0],
+                    speed=2,
+                    sigma=0.1,
+                    nis=1,
+                    risk=0,
+                    fixes=4,
+                    detections=1,
+                    lidar_hits=2,
+                    scan=[[16, 0]],
+                    signal="green",
+                    override="none",
+                    image="A" * 12288,
+                    tracks=[track],
+                )
+                road["sensor"].update(fault)
+            return f
+
+    library = Library(tmp_path)
+    targets: dict[str, Target] = {"Mac mini": SensorWorker}
+    with pytest.raises(ValueError):
+        Session(Fixture, library, targets, road_sensors=True)
+    legacy = Session(Fixture, library, targets, driving=True)
+    with pytest.raises(ValueError):
+        legacy.reset("random", 1)
+    session = Session(Fixture, library, targets, driving=True, road_sensors=True)
+    assert session.state()["road_sensors"]
+    fault: Record = {}
+    session.reset("random", 123, options=ROAD_DEFAULTS)
+    assert session.options == dict(ROAD_DEFAULTS, sensing="fusion")
+    meta = session.command(dict(op="save", generation=session.generation))
+    assert library.read(meta["id"])["frames"] == session.frames
+    for value in ("truth", True, None, []):
+        with pytest.raises(ValueError):
+            session.reset("random", 123, options=dict(ROAD_DEFAULTS, sensing=value))
+    track = session.frames[0]["road"]["sensor"]["tracks"][0]
+    previous = session.episode
+    for fault in (
+        {"tracks": [track, track]},
+        {"tracks": [dict(track, future=[[1, 2]])]},
+        {"image": "!" * 12288},
+        {"scan": [[1]]},
+        {"risk": 1.1},
+        {"pose": [1, 2, float("nan")]},
+        {"fixes": True},
+        {"speed": -1},
+    ):
+        with pytest.raises(RuntimeError):
+            session.reset("random", 123)
+        assert session.episode is previous
+    session.reset("random", 123, options=dict(ROAD_DEFAULTS, sensing="oracle"))
+    assert "sensor" not in session.frames[0]["road"]

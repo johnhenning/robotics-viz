@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -24,6 +25,10 @@ Record = dict[str, Any]
 MODES = ("crossing", "original", "traffic", "changed")
 BODIES = ("humanoid", "ant", "swimmer")
 DRIVING = ("city", "highway", "merge", "crosswalk", "braking")
+ROAD_MODES = (*DRIVING, "random")
+SENSING = ("fusion", "camera-off", "lidar-off", "oracle")
+# A road episode can include 591 camera thumbnails and track histories.
+RECORDING_LIMIT = 20_000_000
 ROAD_DEFAULTS = {"profile": "normal", "traffic": "standard"}
 ROAD_LIMIT = 590
 ROAD_FIELDS = frozenset(
@@ -58,7 +63,7 @@ class Library:
         if not re.fullmatch("[a-f0-9]{24}", key):
             raise FileNotFoundError
         path = self.root / (key + ".json")
-        if path.is_symlink() or path.stat().st_size > 8_000_000:
+        if path.is_symlink() or path.stat().st_size > RECORDING_LIMIT:
             raise FileNotFoundError
         return json.loads(path.read_bytes())
 
@@ -69,7 +74,7 @@ class Library:
             for p in self.root.glob("*.json"):
                 try:
                     info = p.lstat()
-                    if not stat.S_ISREG(info.st_mode) or info.st_size > 8_000_000:
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > RECORDING_LIMIT:
                         continue
                     key = (p.stem, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
                     meta = self._cache.get(key)
@@ -85,7 +90,7 @@ class Library:
     def save(
         self, mode: str, seed: int, frames: list[Record], source: str, options: Record | None = None
     ) -> Record:
-        if mode not in MODES + BODIES + DRIVING or not 1 <= len(frames) <= 600:
+        if mode not in MODES + BODIES + ROAD_MODES or not 1 <= len(frames) <= 600:
             raise ValueError("Invalid episode")
         key = secrets.token_hex(12)
         meta = dict(
@@ -101,7 +106,7 @@ class Library:
             outcome=frames[-1].get("done"),
         )
         raw = encode(dict(meta=meta, frames=frames))
-        if len(raw) > 8_000_000:
+        if len(raw) > RECORDING_LIMIT:
             raise ValueError("Recording too large")
         temp = self.root / (key + ".part")
         with temp.open("xb") as f:
@@ -136,12 +141,87 @@ def _finite(value: object) -> bool:
         return False
 
 
+def _point(value: object, size: int = 2) -> bool:
+    return isinstance(value, list) and len(value) == size and all(map(_finite, value))
+
+
+def _check_sensors(road: Record) -> None:
+    layout = road["layout"]
+    dims = {"lane", "offset", "ramp_start", "ramp_end", "start_x", "start_y"}
+    if (
+        not isinstance(layout, dict)
+        or layout.keys() != dims | {"scenario", "lanes", "junction"}
+        or layout["scenario"] not in DRIVING
+        or road["mode"] not in (layout["scenario"], "random")
+        or layout["junction"]
+        not in ("T-north", "T-south", "four-way", "crosswalk", "motorway", "ramp")
+        or not all(_finite(layout[k]) for k in dims)
+        or layout["lanes"] not in (2, 3)
+        or not 3 <= layout["lane"] <= 4
+        or layout["ramp_start"] >= layout["ramp_end"]
+    ):
+        raise RuntimeError("Invalid road layout")
+    if road["sensing"] == "oracle":
+        return
+    s = road["sensor"]
+    counts = {"fixes", "detections", "lidar_hits"}
+    values = {"speed", "sigma", "nis", "risk"}
+    if (
+        not isinstance(s, dict)
+        or s.keys() != counts | values | {"pose", "scan", "image", "signal", "tracks", "override"}
+        or not _point(s["pose"], 3)
+        or not all(type(s[k]) is int and 0 <= s[k] <= 720 for k in counts)
+        or not all(_finite(s[k]) and s[k] >= 0 for k in values)
+        or s["risk"] > 1
+        or s["signal"] not in ("red", "green", "amber", "none", "unknown")
+        or not isinstance(s["override"], str)
+        or not isinstance(s["scan"], list)
+        or len(s["scan"]) > min(s["lidar_hits"], 120)
+        or not all(map(_point, s["scan"]))
+        or not isinstance(s["image"], str)
+        or len(s["image"]) != (0 if road["sensing"] == "camera-off" else 12288)
+        or not isinstance(s["tracks"], list)
+        or len(s["tracks"]) > 128
+        or (road["sensing"] == "lidar-off" and (s["lidar_hits"] or s["fixes"]))
+        or (road["sensing"] == "camera-off" and s["signal"] not in ("unknown", "none"))
+    ):
+        raise RuntimeError("Invalid road sensor snapshot")
+    try:
+        if len(base64.b64decode(s["image"], validate=True)) != len(s["image"]) * 3 // 4:
+            raise ValueError
+    except ValueError as exc:
+        raise RuntimeError("Invalid road camera preview") from exc
+    seen: set[str] = set()
+    coords = {"x", "y", "vx", "vy", "sigma", "age"}
+    for t in s["tracks"]:
+        if (
+            not isinstance(t, dict)
+            or t.keys() != coords | {"kind", "id", "future"}
+            or not isinstance(t["id"], str)
+            or not t["id"]
+            or t["id"] in seen
+            or t["kind"] not in ("person", "car", "truck")
+            or not all(_finite(t[k]) for k in coords)
+            or min(t["sigma"], t["age"]) < 0
+            or not isinstance(t["future"], list)
+            or len(t["future"]) != 3
+            or not all(map(_point, t["future"]))
+        ):
+            raise RuntimeError("Invalid road forecast")
+        seen.add(t["id"])
+
+
 def _check_road(frame: Record, mode: str, options: Record, tick: int) -> None:
     """Confirm the requested scene and the 30 Hz clock before publishing geometry."""
     road = frame.get("road")
+    expected = set(ROAD_FIELDS)
+    if "sensing" in options:
+        expected.update(("layout", "sensing"))
+        if options["sensing"] != "oracle":
+            expected.add("sensor")
     if (
         not isinstance(road, dict)
-        or road.keys() != ROAD_FIELDS
+        or road.keys() != expected
         or road.get("mode") != mode
         or any(road.get(k) != v for k, v in options.items())
         or frame.get("backend") != "cpp"
@@ -170,6 +250,10 @@ def _check_road(frame: Record, mode: str, options: Record, tick: int) -> None:
         or road["target_speed"] < 0
     ):
         raise RuntimeError("Invalid driving telemetry")
+    if "sensing" in options:
+        if frame.get("stamp_ns") != tick * 1_000_000_000 // 30:
+            raise RuntimeError("Invalid sensor clock")
+        _check_sensors(road)
     path = road.get("path")
     actors = road.get("actors")
     if (
@@ -264,6 +348,7 @@ class Session:
         locomotion: bool = False,
         disturbances: bool = False,
         driving: bool = False,
+        road_sensors: bool = False,
         warehouse_methods: MethodOptions | None = None,
     ) -> None:
         if warehouse_methods and not supervision:
@@ -283,6 +368,9 @@ class Session:
             raise ValueError("Disturbances require body trials")
         if driving and (not targets or "Mac mini" not in targets):
             raise ValueError("Driving requires an options-aware Mac mini target")
+        if road_sensors and not driving:
+            raise ValueError("Sensor-driven roads require driving support")
+        self.road_sensors = road_sensors
         self.driving = driving
         self.disturbances = disturbances
         self.locomotion = locomotion
@@ -305,7 +393,7 @@ class Session:
         }
         self.environments: tuple[str, ...] = MODES + BODIES if targets else MODES
         if driving:
-            self.environments += DRIVING
+            self.environments += ROAD_MODES if road_sensors else DRIVING
         self.target = next(iter(self.targets))
         self.options = DEFAULTS.copy()
         self.library = library
@@ -324,13 +412,17 @@ class Session:
     def _options(self, mode: str, host: str, options: Record | None) -> Record:
         if not isinstance(host, str) or host not in self.targets:
             raise ValueError("Invalid execution target or options")
-        if mode in DRIVING:
+        if mode in ROAD_MODES:
             if options is None:
                 options = self.options if self.mode == mode else ROAD_DEFAULTS
+            if self.road_sensors and isinstance(options, dict):
+                options = {"sensing": "fusion", **options}
+            required = ROAD_DEFAULTS.keys() | ({"sensing"} if self.road_sensors else set())
             if (
                 host != "Mac mini"
                 or not isinstance(options, dict)
-                or options.keys() != ROAD_DEFAULTS.keys()
+                or options.keys() != required
+                or options.get("sensing", "fusion") not in SENSING
                 or options["profile"] not in ("normal", "cautious")
                 or options["traffic"] not in ("standard", "busy")
             ):
@@ -361,7 +453,7 @@ class Session:
             allowed.append("heading")
         opts = options
         if opts is None:
-            opts = DEFAULTS.copy() if self.mode in DRIVING else self.options.copy()
+            opts = DEFAULTS.copy() if self.mode in ROAD_MODES else self.options.copy()
             for key in TRIAL_SETTINGS.keys() - fields:
                 opts.pop(key, None)
             if not adjustable:
@@ -463,7 +555,7 @@ class Session:
         frame = episode.step()
         if not isinstance(frame, dict):
             raise RuntimeError("Invalid simulation frame")
-        if mode in DRIVING:
+        if mode in ROAD_MODES:
             _check_road(frame, mode, options, len(history))
             # A worker may reuse the same actor and waypoint buffers on later ticks.
             return deepcopy(frame)
@@ -539,6 +631,7 @@ class Session:
                 locomotion=self.locomotion,
                 disturbances=self.disturbances,
                 driving=self.driving,
+                road_sensors=self.road_sensors,
                 traction=self.traction,
                 warehouse_methods=deepcopy(self.warehouse_methods),
                 target=self.target,
@@ -559,7 +652,7 @@ class Session:
             raise ValueError("Reset the episode first")
         try:
             if req["op"] == "intervene":
-                if self.mode in DRIVING:
+                if self.mode in ROAD_MODES:
                     raise ValueError("Driving does not support interventions")
                 change = getattr(self.episode, "intervene", None)
                 if not change or not isinstance(req.get("command"), str):
@@ -893,6 +986,7 @@ def serve(
     locomotion: bool = False,
     disturbances: bool = False,
     driving: bool = False,
+    road_sensors: bool = False,
     warehouse_methods: MethodOptions | None = None,
 ) -> None:
     session = Session(
@@ -907,6 +1001,7 @@ def serve(
         locomotion=locomotion,
         disturbances=disturbances,
         driving=driving,
+        road_sensors=road_sensors,
         warehouse_methods=warehouse_methods,
     )
     with server(

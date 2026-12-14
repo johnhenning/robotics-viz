@@ -1,5 +1,6 @@
 """Exercise the actual Studio assets on loopback without running a simulator."""
 
+from base64 import b64encode
 from pathlib import Path
 from threading import Thread
 
@@ -1038,11 +1039,13 @@ def test_driving_live_and_recorded(tmp_path: Path, width: int) -> None:
             page.goto(base + "/simulation")
             page.wait_for_selector("#details dd")
             assert not page.is_visible("#roadOptions")
+            assert page.locator('#environment option[value="random"]').count() == 0
             page.select_option("#host", "Testbench")
             for i, mode in enumerate(DRIVING):
                 page.select_option("#environment", mode)
                 assert page.input_value("#host") == "Mac mini" and page.is_disabled("#host")
                 assert not page.is_visible("#navOptions") and not page.is_visible("#bodyOptions")
+                assert not page.is_visible("#sensing")
                 profile, density = ("normal", "standard") if i % 2 else ("cautious", "busy")
                 page.select_option("#profile", profile)
                 page.select_option("#density", density)
@@ -1056,6 +1059,7 @@ def test_driving_live_and_recorded(tmp_path: Path, width: int) -> None:
                 assert page.is_disabled("#jog button") and not page.is_visible("#rays")
                 assert page.input_value("#timeline") == "0"
                 assert page.inner_text("#velocity") == "36.0"
+                assert not page.is_visible("#roadSensorStatus") and not page.is_visible("#roadScan")
                 assert density in page.inner_text("#details")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             scene = page.locator("#scene")
@@ -1090,6 +1094,222 @@ def test_driving_live_and_recorded(tmp_path: Path, width: int) -> None:
             assert page.input_value("#timeline") == "1"
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert session.mode == "crossing" and session.target == "Testbench"
+            assert not errors
+            browser.close()
+        finally:
+            http.shutdown()
+            worker.join()
+
+
+class SensorRoad(Road):
+    """The estimate and truth deliberately disagree in pose, speed, actors and signal."""
+
+    def step(self) -> Record:
+        frame = super().step()
+        frame["stamp_ns"] = self.tick * 1_000_000_000 // 30
+        road = frame["road"]
+        city = self.mode in {"random", "city"}
+        junction = {
+            "random": "T-north",
+            "city": "four-way",
+            "merge": "ramp",
+            "highway": "motorway",
+            "braking": "motorway",
+            "crosswalk": "crosswalk",
+        }[self.mode]
+        road["layout"] = dict(
+            scenario="city" if city else self.mode,
+            junction=junction,
+            offset=4 if self.mode == "random" else 0,
+            lane=3.4 if self.mode == "random" else 3.6,
+            lanes=2 if city or self.mode == "crosswalk" else 3,
+            ramp_start=35,
+            ramp_end=110,
+            start_x=0,
+            start_y=-1.8,
+        )
+        road["signal"] = "green" if city else "none"
+        if road["sensing"] == "oracle":
+            return frame
+        rgb = bytes([22 + self.tick, 140, 204]) * (128 * 24)
+        lidar = road["sensing"] != "lidar-off"
+        camera = road["sensing"] != "camera-off"
+        road["sensor"] = dict(
+            image=b64encode(rgb).decode() if camera else "",
+            scan=[[6, 3], [6.2, 3], [6.4, 3]] if lidar else [],
+            pose=[self.tick / 3 + 0.3, -1.4, 0.01],
+            speed=10.2,
+            sigma=0.4,
+            fixes=2 if lidar else 0,
+            nis=0.85 if lidar else 0,
+            signal=("red" if camera else "unknown") if city else "none",
+            tracks=[
+                dict(
+                    id="A",
+                    kind="person",
+                    x=6,
+                    y=2,
+                    vx=0,
+                    vy=-1,
+                    sigma=0.35,
+                    age=0,
+                    future=[[6, 1.5], [6, 1], [6, 0]],
+                ),
+                dict(
+                    id="B",
+                    kind="car",
+                    x=9,
+                    y=-1.7,
+                    vx=1,
+                    vy=0,
+                    sigma=0.21,
+                    age=0.1,
+                    future=[[9.5, -1.7], [10, -1.7], [11, -1.7]],
+                ),
+            ]
+            if lidar
+            else [],
+            risk=0.625,
+            override="pedestrian" if camera and lidar else "sensor outage",
+            detections=2 if lidar else 0,
+            lidar_hits=5 if lidar else 0,
+        )
+        return frame
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_road_sensing_and_replay(tmp_path: Path, width: int) -> None:
+    from robotics_viz.studio import DRIVING
+
+    api = pytest.importorskip("playwright.sync_api")
+    library = Library(tmp_path)
+
+    def local(mode: str, seed: int, options: Record) -> Cart:
+        return (SensorRoad if mode in (*DRIVING, "random") else Cart)(mode, seed, options)
+
+    session = Session(
+        lambda m, s: Body(), library, {"Mac mini": local}, driving=True, road_sensors=True
+    )
+    with server(session, 0) as http, api.sync_playwright() as pw:
+        worker = Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(
+                viewport={"width": width, "height": 900}, is_mobile=width == 390
+            )
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", errors.append)
+            base = f"http://127.0.0.1:{http.server_port}"
+            page.goto(base + "/simulation")
+            page.wait_for_selector("#details dd")
+            assert not page.is_visible("#sensing")
+            assert page.locator("#environment option").last.inner_text() == "Random roads"
+
+            def load(mode: str, sensing: str) -> None:
+                page.select_option("#environment", mode)
+                page.select_option("#sensing", sensing)
+                with page.expect_response("**/api/control") as reset:
+                    page.click("#load")
+                state = reset.value.json()
+                assert state["mode"] == mode
+                assert state["options"] == dict(
+                    profile="normal", traffic="standard", sensing=sensing
+                )
+                api.expect(page.locator("#load")).to_be_disabled()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+            def pixels() -> str:
+                return page.locator("#scene").evaluate("canvas => canvas.toDataURL()")
+
+            def camera_pixel() -> list[int]:
+                return page.locator("#roadCamera").evaluate(
+                    "c => Array.from(c.getContext('2d').getImageData(0,0,1,1).data)"
+                )
+
+            for mode in DRIVING:
+                load(mode, "fusion")
+                assert page.is_visible("#roadCamera") and page.is_visible("#roadScope")
+            load("random", "camera-off")
+            assert page.is_visible("#cameraOff") and not page.is_visible("#roadCamera")
+            assert "unknown" in page.inner_text("#details")
+            assert page.inner_text("#roadRisk") == "—"
+            load("random", "lidar-off")
+            assert page.is_disabled("#roadScan") and page.inner_text("#scopeMode") == "LiDAR off"
+            assert page.inner_text("#trackCount") == "0"
+            load("random", "oracle")
+            assert not page.is_visible("#roadSensorStatus") and not page.is_visible(
+                "#roadReference"
+            )
+            assert (
+                "truth" in page.inner_text("#roadLegend") and page.inner_text("#velocity") == "36.0"
+            )
+            load("random", "fusion")
+            assert page.inner_text("#velocity") == "36.7"
+            assert "T-north" in page.inner_text("#details") and "red" in page.inner_text("#details")
+            assert page.inner_text("#roadSigma") == "0.40 m"
+            assert page.inner_text("#roadRisk") == "0.625"
+            assert camera_pixel() == [22, 140, 204, 255]
+            assert not page.is_checked("#roadReference")
+            # Altering evaluation truth alone cannot change the estimated scene.
+            assert page.evaluate(
+                """frame => {
+                  const canvas = document.getElementById("scene");
+                  const layers = {tracks: true, scan: true, path: true, forecasts: true, labels: true};
+                  drawRoad(canvas, frame, true, layers);
+                  const first = canvas.toDataURL();
+                  frame.road.ego.x += 7;
+                  frame.road.actors = [];
+                  frame.road.signal = "none";
+                  drawRoad(canvas, frame, true, layers);
+                  return canvas.toDataURL() === first;
+                }""",
+                session.frames[0],
+            )
+            for view in ("#flat", "#iso"):
+                page.click(view)
+                for layer in ("#roadScan", "#roadTracks", "#roadReference", "#forecast"):
+                    checked = page.is_checked(layer)
+                    before = pixels()
+                    page.set_checked(layer, not checked)
+                    assert pixels() != before
+                    page.set_checked(layer, checked)
+                    assert pixels() == before
+            page.click("#stepOnce")
+            api.expect(page.locator("#timeline")).to_have_value("1")
+            assert camera_pixel() == [23, 140, 204, 255]
+            page.click("#snapshot")
+            page.wait_for_selector('#notice:has-text("Saved")')
+            saved = library.catalog()[0]
+            assert saved["options"]["sensing"] == "fusion"
+            page.goto(base + f"/perception#run={saved['id']}&frame=0")
+            page.wait_for_selector("body.recorded #roadTrack")
+            assert camera_pixel() == [22, 140, 204, 255]
+            assert "A · person" in page.inner_text("#details")
+            nearest = pixels()
+            page.select_option("#roadTrack", "B")
+            assert "B · car" in page.inner_text("#details")
+            assert nearest != pixels()
+            page.click("#stepOnce")
+            assert camera_pixel() == [23, 140, 204, 255]
+            for name, evidence in {
+                "prediction": "11.00, -1.70",
+                "slam": "0.500",
+                "belief": "0.850",
+                "reasoning": "pedestrian",
+                "planning": "22.33, -1.80",
+                "control": "36.7",
+                "benchmarks": "Random roads",
+            }.items():
+                if width == 390:
+                    page.select_option("#workspace", name)
+                else:
+                    page.click(f'#pages [data-page="{name}"]')
+                assert evidence in page.inner_text("#details")
+                assert page.url.endswith(f"/{name}#run={saved['id']}&frame=1")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert "Mean pose error" in page.inner_text("#comparison")
             assert not errors
             browser.close()
         finally:

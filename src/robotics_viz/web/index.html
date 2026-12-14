@@ -177,6 +177,7 @@
           <h2 id="focusTitle">Awaiting telemetry</h2>
           <span id="cursor"></span>
         </div>
+        <label id="trackPicker" hidden>Inspect track<select id="roadTrack"></select></label>
         <div id="inspectGrid">
           <dl id="details"></dl>
           <div id="trace">
@@ -255,6 +256,7 @@
             <div class="legend" id="roadLegend" hidden>
               <span><b></b>Ego car</span><span><b></b>Route</span><span><b></b>Forecast</span>
               <span><b></b>People</span>
+              <span hidden><b></b>LiDAR</span><span hidden><b></b>Truth</span>
             </div>
             <div class="legend" id="cartLegend">
               <span><b></b>Robot</span><span><b></b>Goal</span><span><b></b>Agent</span
@@ -264,6 +266,32 @@
               <svg><use href="#expand" /></svg>
             </button>
           </div>
+          <section id="roadSensorStatus" aria-label="Simulated sensor inputs" hidden>
+            <div class="panorama">
+              <div class="row">
+                <strong>360° camera</strong>
+                <span id="cameraMode"></span>
+              </div>
+              <div class="cameraFrame">
+                <canvas id="roadCamera" aria-label="Simulated panoramic RGB camera, forward in center"></canvas>
+                <span id="cameraOff" hidden>Camera offline</span>
+              </div>
+              <div class="bearings" aria-hidden="true">
+                <span>Rear</span><span>Left</span><span>Front</span><span>Right</span><span>Rear</span>
+              </div>
+            </div>
+            <div class="scope">
+              <canvas id="roadScope" width="200" height="200"
+                aria-label="Simulated LiDAR samples, forward up, 65 metre radius"></canvas>
+              <span id="scopeMode"></span>
+            </div>
+            <div class="sensorReadings">
+              <div><span>Input</span><strong id="roadInput"></strong></div>
+              <div><span>Tracks</span><strong id="trackCount"></strong></div>
+              <div><span>Pose σ</span><strong id="roadSigma"></strong></div>
+              <div><span>Risk</span><strong id="roadRisk"></strong></div>
+            </div>
+          </section>
           <div class="transport">
             <div class="scrub">
               <span id="time">0.00</span
@@ -312,6 +340,13 @@
                 <option value="standard">Standard</option>
                 <option value="busy">Busy</option>
               </select></label>
+              <label hidden>Sensing<select id="sensing">
+                <option value="fusion">Fusion</option>
+                <option value="camera-off">Camera off</option>
+                <option value="lidar-off">LiDAR off</option>
+                <option value="oracle">Oracle · truth</option>
+              </select></label>
+              <p id="sensingNote" hidden></p>
             </div>
             <div id="navOptions" class="parameters">
               <label
@@ -517,7 +552,11 @@
               <label><input type="checkbox" id="forecast" checked />Forecasts</label>
               <label><input type="checkbox" id="prior" checked />Prior map</label>
               <label hidden><input type="checkbox" id="roadLabels" checked />Labels</label>
+              <label hidden><input type="checkbox" id="roadTracks" checked />Tracks</label>
+              <label hidden><input type="checkbox" id="roadScan" checked />LiDAR</label>
+              <label hidden><input type="checkbox" id="roadReference" />Truth</label>
             </div>
+            <p id="roadLayersNote" hidden></p>
           </section>
         </aside>
         <section class="card metrics">

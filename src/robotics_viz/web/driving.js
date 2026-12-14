@@ -15,23 +15,41 @@ function drawRoad(canvas, frame, flat, layers) {
   c.lineCap = "round";
   c.setLineDash([]);
 
-  const {mode, ego, actors, path, signal, goal_x} = frame.road;
+  const road = frame.road;
+  const {layout, sensor, path, goal_x} = road;
+  const mode = layout?.scenario ?? road.mode;
+  const offset = layout?.offset ?? 0, lane = layout?.lane ?? 3.6, lanes = layout?.lanes ?? 3;
+  const arm = s => layout?.junction !== (s > 0 ? "T-south" : "T-north");
+  const ego = sensor ? {
+    x: sensor.pose[0], y: sensor.pose[1], yaw: sensor.pose[2], speed: sensor.speed,
+    length: 4.5, width: 1.85, kind: "ego", sigma: sensor.sigma,
+  } : road.ego;
+  // Class templates and measured velocities only. True actor identities, poses
+  // and shapes are reserved for the optional evaluation outlines below.
+  const actors = sensor ? sensor.tracks.map(a => {
+    const [length, width] = a.kind === "person" ? [.56,.56] : a.kind === "truck" ? [8,2.3] : [4.4,1.8];
+    return {...a, length, width, yaw: Math.atan2(a.vy,a.vx), speed: Math.hypot(a.vx,a.vy)};
+  }) : road.actors;
+  const signal = sensor ? sensor.signal : road.signal;
+  const focused = a => sensor && layers.focus && layers.focus === a.id;
   const city = mode === "city", urban = city || mode === "crosswalk";
   const merge = mode === "merge", compact = w < 520;
   const clamp = t => Math.min(1, Math.max(0, t));
+  const rampStart = layout?.ramp_start ?? 35, rampEnd = layout?.ramp_end ?? 110;
   const ramp = x => {
-    const t = clamp((x - 35) / 75);
-    return -7.2 + 3.6 * t * t * (3 - 2 * t);
+    const t = clamp((x - rampStart) / (rampEnd - rampStart));
+    return lane * (-2 + t * t * (3 - 2 * t));
   };
   // In town frame both the junction and the car, zooming in as it approaches.
   // On open roads keep a fixed lead distance, independent of lateral steering.
-  const cx = urban ? ego.x / 2 - 3.5 * Math.tanh(ego.x / 12) : ego.x + (compact ? 7 : 10);
-  const cy = merge ? (ramp(ego.x) + 3.6) / 2 : 0;
+  const approach = ego.x - offset;
+  const cx = urban ? offset + approach / 2 - 3.5 * Math.tanh(approach / 12) : ego.x + (compact ? 7 : 10);
+  const cy = urban ? 0 : ((merge ? ramp(ego.x) : -lane) + (lanes - 2) * lane) / 2;
   const angle = flat ? 0 : urban ? .36 : .29;
   const cos = Math.cos(angle), sin = Math.sin(angle);
   const pitch = flat ? 1 : .64, elevation = Math.sqrt(1 - pitch * pitch);
-  const span = urban ? Math.max(32, Math.abs(ego.x) + 17) : compact ? 49 : 64;
-  const scale = Math.min(w / span, h / (urban ? (flat ? 25 : 19 + .32 * Math.abs(cx)) : flat ? 22 : 23));
+  const span = urban ? Math.max(32, Math.abs(approach) + 17) : compact ? 49 : 64;
+  const scale = Math.min(w / span, h / (urban ? (flat ? 25 : 19 + .32 * Math.abs(cx-offset)) : flat ? 22 : 23));
   const X = (x,y) => w / 2 + scale * ((x - cx) * cos - (y - cy) * sin);
   const Y = (x,y,z = 0) => h * .51 - scale * (pitch * ((x - cx) * sin + (y - cy) * cos) + z * elevation);
   const project = (x,y,z) => [X(x,y),Y(x,y,z)];
@@ -110,6 +128,7 @@ function drawRoad(canvas, frame, flat, layers) {
     c.save();
     c.translate(x,y);
     if (vertical) c.rotate(Math.PI / 2);
+    c.scale(1,lane/3.6);
     for (let i=-4; i<=4; i++) rect(-1.5, .75*i-.225,3,.45,paint);
     for (const side of [-1,1]) {
       rect(-1.05, side*3.93-.29, 2.1,.58,"#ecb55e");
@@ -117,72 +136,79 @@ function drawRoad(canvas, frame, flat, layers) {
     }
     c.restore();
   }
-  function street(extent) {
-    // Draw the perpendicular streets in the same local frame.
+  function street(extent, vertical) {
     for (const s of [-1,1]) {
-      const start = city ? 3.6 : 0;
-      rect(s*start,-7.1,s*(extent-start),14.2,"#586e7f");
+      if (vertical && !arm(s)) continue;
+      const start = vertical ? lane : 0;
+      const width = lane + 3.5;
+      rect(s*start,-width,s*(extent-start),2*width,"#586e7f");
       for (let i=0; i<extent; i+=1.8)
         for (const k of [-1,1])
-          rect(s*(start+i),k*3.65,1.77*s,k*3.4,"#8295a0");
-      rect(s*start,-3.78,s*(extent-start),7.56,"#d2d8d5");
-    }
-    rect(-extent,-3.6,extent*2,7.2,asphalt);
-    for (const s of [-1,1]) {
+          rect(s*(start+i),k*(lane+.05),1.77*s,k*3.4,"#8295a0");
+      rect(s*start,-lane-.18,s*(extent-start),lane*2+.36,"#d2d8d5");
+      rect(s*start,-lane,s*(extent-start),lane*2,asphalt);
       const stop = city ? 8.45 : 2.1;
       for (const y of [-.12,.12]) rect(s*stop,y-.049,s*(extent-stop),.098,yellow);
-      const start = city ? 3.6 : 0;
-      for (const k of [-1,1]) rect(s*start,k*3.34-.055,s*(extent-start),.11,"#c2cdda");
+      for (const k of [-1,1]) {
+        const edge = city && (vertical || arm(k)) ? lane : 0;
+        rect(s*edge,k*(lane-.26)-.055,s*(extent-edge),.11,"#c2cdda");
+      }
       if (city) {
-        rect(s*8.5-.14,0,.28,s*3.4,paint);
+        rect(s*8.5-.14,0,.28,s*(lane-.2),paint);
         for (let i=10; i<extent; i+=7.2)
-          rect(s*i,s*3.58,s*1.65,s*.22,"#425660");
+          rect(s*i,s*(lane-.02),s*1.65,s*.22,"#425660");
       }
       for (let i=stop+5; i<extent; i+=22)
-        arrow(-s*i,-s*1.8,s===1?0:Math.PI);
+        arrow(s*i,s*lane/2,s===1?Math.PI:0);
     }
   }
   function junction() {
-    street(across + Math.abs(cx));
+    c.save();
+    c.translate(offset,0);
+    street(across + Math.abs(cx-offset),false);
     if (city) {
       c.save();
       c.rotate(Math.PI/2);
-      street(depth);
+      street(depth,true);
       c.restore();
       for (const s of [-1,1]) {
         zebra(6*s,0,false);
-        zebra(0,6*s,true);
+        if (arm(s)) zebra(0,6*s,true);
       }
     } else zebra(0,0,false);
+    c.restore();
   }
 
+  const upper = lane * (lanes - 1.5), lower = -1.5 * lane;
   function freeway() {
-    const edge = x => merge ? ramp(x)-1.8 : -5.4;
+    const edge = x => merge ? ramp(x)-lane/2 : lower;
     const a = Math.floor(west), b = Math.ceil(east);
     const boundary = dy => Array.from({length:b-a+1},(_,k)=>[a+k,edge(a+k)+dy]);
     function strip(offset,color) {
-      poly([[a,5.4+offset],...boundary(-offset),[b,5.4+offset]],color);
+      poly([[a,upper+offset],...boundary(-offset),[b,upper+offset]],color);
     }
     strip(2.05, "#738076");
     strip(1.52, "#354757");
     strip(0,asphalt);
-    rect(a,5.34,b-a,.16,yellow);
+    rect(a,upper-.06,b-a,.16,yellow);
     stroke(boundary(.07),paint,.16);
     const marker = (start,y,length) => rect(start,y-.078,length,.156,paint);
     for (let i=Math.floor(a/7)*7; i<b; i+=7) {
-      for (const y of [-1.8,1.8]) marker(i,y,3.1);
-      if (merge && i<75) marker(i,-5.4,2);
+      for (let j=0; j<lanes-1; j++) marker(i,(j-.5)*lane,3.1);
+      if (merge && i<(rampStart+rampEnd)/2) marker(i,lower,2);
     }
     if (merge) {
-      if (a<24) rect(a,-5.48,24-a,.16,paint);
-      for (const x of [28,52]) arrow(x,ramp(x),x===28?0:.33);
+      if (a<rampStart-11) rect(a,lower-.08,rampStart-11-a,.16,paint);
+      arrow(rampStart-7,ramp(rampStart-7),0);
+      const enter = rampStart+.23*(rampEnd-rampStart);
+      arrow(enter,ramp(enter),.33);
     }
     for (let i=Math.floor(a/5)*5; i<b; i+=5) {
-      rect(i,5.87,.8,.17,"#9ca7ad70");
+      rect(i,upper+.47,.8,.17,"#9ca7ad70");
       rect(i,edge(i)-.64,.8,.17,"#9ca7ad70");
     }
     for (const s of [-1,1]) {
-      const guard = x => s===1 ? 6.86 : edge(x)-1.46;
+      const guard = x => s===1 ? upper+1.46 : edge(x)-1.46;
       const line = Array.from({length:b-a+1},(_,i)=>[a+i,guard(a+i)]);
       stroke(line,"#1e3044",.43);
       stroke(line,"#bbc8d2",.21);
@@ -202,8 +228,8 @@ function drawRoad(canvas, frame, flat, layers) {
   if (urban) junction();
   else freeway();
   if (goal_x>west && goal_x<east) {
-    const start = urban ? -3.45 : -5.3;
-    const stop = urban ? -.2 : 5.3;
+    const start = urban ? -lane+.15 : lower+.1;
+    const stop = urban ? -.2 : upper-.1;
     rect(goal_x-.38,start,.76,stop-start,"#56f0c637");
     for(let i=0; i<(stop-start)/.4-1; i++)
       rect(goal_x-.4+(i%2)*.4,start+i*.4,.4,.4,"#78f3d5");
@@ -269,10 +295,10 @@ function drawRoad(canvas, frame, flat, layers) {
   const scenery = [];
   function place(x,y,paint) { scenery.push({depth:x*sin+y*cos,paint}); }
   if (urban) {
-    for (let i=Math.floor(west/11)-1;i<=east/11;i++) {
-      const x=i*11;
-      if (city && x>=-11 && x<11) continue;
+    for (let i=Math.floor((west-offset)/11)-1;i<=(east-offset)/11;i++) {
+      const x=offset+i*11;
       for(const s of [-1,1]) {
+        if (city && arm(s) && (i===-1 || i===0)) continue;
         const k=i*8+s;
         for(let j=0;j<Math.ceil(depth/11);j++) {
           const y = s>0 ? 8.3+j*11 : -19-j*11;
@@ -286,14 +312,16 @@ function drawRoad(canvas, frame, flat, layers) {
         }
       }
     }
-    if (city) for (const s of [-1,1]) for (const x of [-6.2,6.2]) {
+    if (city) for (const s of [-1,1]) for (const dx of [-6.2,6.2]) {
+      if (!arm(s)) continue;
+      const x=offset+dx;
       for(let i=11;i<depth;i+=5.6) place(x,i*s,()=>tree(x,i*s,1.1,x+i));
-      place(x*1.52,s*9.6,()=>tree(x*1.52,s*9.6,1.28,x+s));
+      place(offset+dx*1.52,s*9.6,()=>tree(offset+dx*1.52,s*9.6,1.28,x+s));
     }
   } else {
     for (let i=Math.floor(west/5); i<=east/5; i++) for(const s of [-1,1]) {
-      const side=s===1? 10 : merge ? ramp(i*5)-6.4 : -10;
-      for (let j=0;j<Math.max(0,(depth-9)/4);j++) {
+      const side=s===1? upper+4.6 : merge ? ramp(i*5)-6.4 : lower-4.6;
+      for (let j=0;j<Math.max(0,(depth-Math.abs(side-cy)+1)/4);j++) {
         const key = i*73+j*2.4+s*11;
         const x=i*5+2.7*hash(key), y=side+s*(j*4+2.1*hash(key+1));
         if (!inside(x,y,5) || hash(key+2)<.25) continue;
@@ -304,11 +332,21 @@ function drawRoad(canvas, frame, flat, layers) {
   scenery.sort((a,b)=>b.depth-a.depth);
   for(const item of scenery) item.paint();
 
-  // Overlay the 1.5-second constant-velocity projection and the plan before
-  // vehicles, so the solid footprint is never mistaken for a future state.
+  // Draw forecasts underneath the current footprints. Estimate frames supply
+  // the actual 0.5, 1 and 2 s predictions. Only legacy / oracle use dead reckoning.
   if (layers.forecasts) {
     c.setLineDash([Math.max(2,scale*.23),Math.max(3,scale*.39)]);
     for (const a of actors) {
+      if (sensor) {
+        const points = a.future.map(([x,y])=>project(x,y));
+        const focus = focused(a);
+        stroke([project(a.x,a.y),...points],focus?"#fff":"#edb8ff",focus?3:compact?1.4:2);
+        points.forEach((p,i) => {
+          disk(...p,(focus?3:2)+i*.55,"#64327a");
+          disk(...p,(focus?2:1.3)+i*.55,focus?"#fff":"#f4c7ff");
+        });
+        continue;
+      }
       if (a.speed < .05) continue;
       const d = a.speed*1.5;
       const end = project(a.x+d*Math.cos(a.yaw),a.y+d*Math.sin(a.yaw));
@@ -355,8 +393,8 @@ function drawRoad(canvas, frame, flat, layers) {
     blocked.push([u-2*r,top-9*r,u+2*r,v+r]);
   }
   if (city) {
-    signalHead(-8.7,4.8);
-    signalHead(8.7,4.8);
+    signalHead(offset-8.7,4.8);
+    signalHead(offset+8.7,4.8);
   }
 
   const palette = [
@@ -367,7 +405,21 @@ function drawRoad(canvas, frame, flat, layers) {
     ["#e27590","#c04c6d","#863752"],
     ["#92cfc6","#509b98","#37716e"],
   ];
-  const visible = [ego,...actors].filter(a=>inside(a.x,a.y,Math.max(3,a.length)));
+  const visible = [ego,...(sensor && !layers.tracks ? [] : actors)]
+    .filter(a=>inside(a.x,a.y,Math.max(3,a.length)));
+  function footprint(a, margin) {
+    const dx=Math.cos(a.yaw), dy=Math.sin(a.yaw);
+    const l=a.length*.5+margin, b=a.width*.5+margin;
+    const result = box(-l,-b,2*l,2*b).map(([x,y])=>project(a.x+x*dx-y*dy,a.y+x*dy+y*dx));
+    return [...result,result[0]];
+  }
+  if (sensor) for (const a of visible) {
+    const stale=a.age>0;
+    const pts=footprint(a,a.sigma);
+    if (stale) c.setLineDash([3,3]);
+    poly(pts,stale?"#e9c9ff24":"#8efffa26",stale?"#e3bcf9":"#89f9ff",compact?1.05:1.5);
+    if (stale) c.setLineDash([]);
+  }
   const people = [];
   function car(a) {
     const selected = a===ego, truck = a.kind==="truck";
@@ -485,6 +537,35 @@ function drawRoad(canvas, frame, flat, layers) {
     blocked.push(bounds);
     subjects.push({actor,bounds});
   }
+  if (sensor && layers.reference) {
+    c.setLineDash([5,3]);
+    for (const a of [road.ego,...road.actors]) {
+      if (!inside(a.x,a.y,a.length)) continue;
+      const outline=footprint(a,0);
+      stroke(outline,"#573108d9",3);
+      stroke(outline,"#ffbd66",1.75);
+      blocked.push([Math.min(...outline.map(p=>p[0])),Math.min(...outline.map(p=>p[1])),
+        Math.max(...outline.map(p=>p[0])),Math.max(...outline.map(p=>p[1]))]);
+    }
+    c.setLineDash([]);
+  }
+  if (sensor && layers.scan) {
+    const dx=Math.cos(ego.yaw), dy=Math.sin(ego.yaw);
+    const radius=compact?1.25:1.7;
+    for (const [x,y] of sensor.scan) {
+      const point=project(ego.x+dx*x-dy*y,ego.y+dy*x+dx*y);
+      disk(...point,radius+.7,"#005367");
+      disk(...point,radius,"#5deaff");
+    }
+  }
+  if (sensor && layers.focus && layers.tracks) {
+    const track = visible.find(focused);
+    if (track) {
+      const outline = footprint(track,track.sigma+.2);
+      stroke(outline,"#141941",4);
+      stroke(outline,"#fff",2);
+    }
+  }
 
   // Reserved top and bottom margins sit behind Studio's status and legend.
   const veil=c.createLinearGradient(0,0,0,h);
@@ -500,14 +581,15 @@ function drawRoad(canvas, frame, flat, layers) {
     c.font = "600 "+font+"px system-ui, sans-serif";
     c.textBaseline="middle";
     c.textAlign="center";
-    const score = a=>a===ego ? -100 : Math.hypot(a.x-ego.x,a.y-ego.y);
+    const score = a=>focused(a) ? -200 : a===ego ? -100 : Math.hypot(a.x-ego.x,a.y-ego.y);
     subjects.sort((a,b)=>score(a.actor)-score(b.actor));
     let remaining = compact ? 2 : 4;
     for(const {actor:a,bounds:[x1,y1,x2,y2]} of subjects) {
       if (!remaining) break;
       const x=(x1+x2)/2;
       if (x<0 || x>w || y2<48 || y1>h-48) continue;
-      const label = (a===ego ? "EGO" : a.id.slice(0,12))+"  "+a.speed.toFixed(1)+" m/s";
+      const name = a===ego ? "EGO" : (sensor ? "#" : "")+a.id.slice(0,12);
+      const label = name+"  "+a.speed.toFixed(1)+" m/s";
       const bw=Math.ceil(c.measureText(label).width)+14, bh=font+9;
       const left=Math.min(w-bw-5,Math.max(5,x-bw/2));
       const accent=a===ego?"#90d3ff":a.kind==="person"?"#ffcf80":"#edf4ff";
