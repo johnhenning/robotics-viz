@@ -1,0 +1,156 @@
+/* SmolVLA has an independent clock, history and control surface. */
+#vlaPanel {
+  margin: 0 0 18px;
+  overflow: hidden;
+  padding: 0;
+  border-color: #ccd9f3;
+  font-size: 14px;
+}
+#vlaPanel summary, #vlaPanel .vlaLine, #vlaPanel .vlaButtons,
+#vlaPanel .vlaScrub, #vlaPanel .vlaToggle, #vlaPanel .vlaMark {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#vlaPanel summary {
+  padding: 14px 19px;
+  background: linear-gradient(108deg, #eef4ff, #fafcff);
+  cursor: pointer;
+  list-style: none;
+  scroll-margin-top: 12px;
+}
+#vlaPanel summary::-webkit-details-marker { display: none; }
+#vlaPanel summary:focus-visible { outline: 3px solid #80acff; outline-offset: -4px; }
+#vlaPanel .vlaMark {
+  width: 40px;
+  height: 40px;
+  justify-content: center;
+  flex: none;
+  border-radius: 12px;
+  background: #234dbe;
+  color: white;
+}
+#vlaPanel .vlaMark svg { width: 28px; height: 28px; stroke-width: 1.45; }
+#vlaPanel .vlaHeading { display: grid; gap: 2px; }
+#vlaPanel .vlaHeading strong { font-size: 16px; letter-spacing: -.3px; }
+#vlaPanel .vlaHeading small, #vlaHelp, #vlaPanel .vlaFoot { color: #536585; font-size: 13px; }
+#vlaPanel .vlaToggle {
+  margin-left: auto;
+  white-space: nowrap;
+  color: #1e53c4;
+  font-weight: 650;
+  gap: 4px;
+}
+#vlaPanel[open] .vlaToggle svg { transform: rotate(180deg); }
+#vlaPanel[open] #vlaOpen, #vlaPanel:not([open]) #vlaClose, #vlaPanel[open] #vlaBadge { display: none; }
+#vlaBadge {
+  background: #d5e2ff;
+  color: #1f4598;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+#vlaPanel .vlaBody {
+  display: grid;
+  grid-template-columns: minmax(285px, .82fr) minmax(0, 1.8fr);
+  border-top: 1px solid #d4deef;
+}
+#vlaForm, #vlaPanel .vlaPlayer { padding: 18px; min-width: 0; }
+#vlaPanel .vlaSetup, #vlaPanel .vlaData, #vlaPanel .vlaCameras {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0,1fr) 90px;
+}
+#vlaPanel label { display: grid; gap: 5px; font-weight: 600; color: #354760; min-width: 0; }
+#vlaPanel input, #vlaPanel select, #vlaText {
+  width: 100%;
+  min-width: 0;
+  font-weight: 400;
+  color: var(--ink);
+}
+#vlaText {
+  display: block;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  resize: vertical;
+  min-height: 70px;
+  font: inherit;
+  line-height: 1.45;
+}
+#vlaText:focus-visible { outline: 3px solid #80acff; outline-offset: 2px; }
+#vlaPanel p { margin: 9px 0 0; overflow-wrap: anywhere; }
+#vlaGoal:not(:empty) { display: block; margin-top: 6px; font-weight: 550; }
+#vlaPanel .vlaLine { justify-content: space-between; }
+#vlaExample, #vlaLatest { font-size: 13px; padding: 0 5px; color: #1d52be; }
+#vlaPanel .vlaButtons { margin-top: 16px; flex-wrap: wrap; gap: 7px; }
+#vlaPanel .vlaButtons button { min-width: 0; flex: auto; padding-inline: 10px; }
+#vlaPanel .vlaFoot { font-size: 12px; }
+#vlaPanel .vlaPlayer {
+  background: linear-gradient(145deg,#162941,#0c192d);
+  color: #eaf3ff;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+#vlaStatus { font-size: 16px; }
+#vlaStatus[data-status="success"] { color: #78efca; }
+#vlaStatus[data-status="failed"], #vlaError { color: #ffb6ac; }
+#vlaStatus[data-status="timeout"], #vlaStatus[data-status="paused"] { color: #ffcf80; }
+#vlaProgress, #vlaPose, #vlaTime, #vlaChannels { font: 12px/1.45 ui-monospace, monospace; }
+#vlaProgressBar {
+  margin-top: 9px;
+  width: 100%;
+  height: 5px;
+  accent-color: #69d6cb;
+}
+#vlaReason, #vlaPrompt, #vlaPose, #vlaPanel .vlaTrace small { font-size: 12px; color: #c2d1e9; }
+#vlaReason:empty { display: none; }
+#vlaPanel .vlaData { grid-template-columns: minmax(0,2fr) minmax(165px,1fr); margin-top: 14px; }
+#vlaPanel .vlaCameras { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+#vlaPanel figure { margin: 0; position: relative; align-self: center; }
+#vlaPanel figure img { width: 100%; aspect-ratio: 1; object-fit: contain; display: block; background: #081325; border-radius: 10px; }
+#vlaPanel figcaption {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  color: white;
+  background: #08162bd6;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 5px;
+}
+#vlaPanel .vlaTrace { display: grid; gap: 4px; min-width: 0; }
+#vlaPanel .vlaTrace span { color: #bdcce3; font-size: 12px; }
+#vlaChannels > div { display: grid; grid-template-columns: 36px 1fr 43px; align-items: center; gap: 6px; }
+#vlaChannels output { text-align: right; }
+#vlaChannels svg { width: 100%; height: 20px; color: #79d3fb; stroke-width: 1.6; }
+#vlaChannels > div:nth-child(n+4) svg { color: #b6adff; }
+#vlaChannels > div:last-child svg { color: #6de3c1; }
+#vlaSeek { margin: 0; accent-color: #79d3fb; }
+#vlaTime { flex: none; }
+#vlaLatest { color: #bce5ff; }
+#vlaLatest:hover { background: #ffffff15; }
+#vlaPanel .vlaScrub { margin-top: 5px; }
+#vlaPanel #vlaPose { margin-top: 0; }
+@media (max-width: 990px) {
+  #vlaPanel .vlaBody { grid-template-columns: 1fr; }
+  #vlaPanel .vlaSetup { grid-template-columns: minmax(0,1fr) 106px; }
+  #vlaText { min-height: 58px; }
+}
+@media (max-width: 610px) {
+  #vlaForm, #vlaPanel .vlaPlayer, #vlaPanel summary { padding: 13px; }
+  #vlaPanel .vlaBody { font-size: 14px; }
+  #vlaPanel .vlaData { grid-template-columns: 1fr; }
+  #vlaPanel .vlaHeading strong { font-size: 14px; }
+  #vlaPanel .vlaHeading small { font-size: 11px; }
+  #vlaPanel .vlaMark { width: 32px; height: 32px; }
+  #vlaPanel .vlaMark svg { width: 24px; height: 24px; }
+  #vlaPanel .vlaToggle { font-size: 12px; }
+  #vlaPanel #vlaBadge { display: none; }
+  #vlaPanel .vlaSetup { grid-template-columns: minmax(0,1fr) 86px; gap: 8px; }
+  #vlaPanel input, #vlaPanel select, #vlaText { font-size: 16px; }
+  #vlaPanel .vlaButtons button { padding-inline: 7px; }
+  #vlaPanel .vlaCameras { gap: 6px; }
+}

@@ -18,6 +18,7 @@ const sensorModes = {
 const driving = (mode) => Object.hasOwn(drives, mode);
 const modes = {
   ...drives,
+  grasp: ["Tabletop grasping", "Move colored blocks with a simulated SCARA arm."],
   humanoid: ["Humanoid-v5", "Locomotion"],
   ant: ["Ant-v5", "Quadruped"],
   swimmer: ["Swimmer-v5", "Planar swimmer"],
@@ -67,7 +68,8 @@ const defaults = {
   guidance: "local",
 };
 const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
-const warehouse = (mode) => !bodies.includes(mode) && !driving(mode);
+const warehouse = (mode) => mode !== "grasp" && !bodies.includes(mode) && !driving(mode);
+const graspTargeting = { visual: "Color detector", learned: "Table VLA" };
 const localCart = () => $("host").value === "Mac mini" && warehouse(draftMode());
 const localBody = () =>
   live?.body_controls && $("host").value === "Mac mini" && bodies.includes(draftMode());
@@ -81,6 +83,7 @@ let warehouseDraft = {};
 for (const button of $("jog").querySelectorAll("button"))
   button.onclick = () => control("intervene", { command: button.dataset.act });
 function options() {
+  if (draftMode() === "grasp") return { policy: $("graspPolicy").value };
   if (driving(draftMode())) return {
     profile: $("profile").value, traffic: $("density").value,
     ...(live?.road_sensors === true ? { sensing: $("sensing").value } : {}),
@@ -174,15 +177,18 @@ function configure(state) {
   $("host").value = state.target;
   $("host").disabled = state.targets.length === 1;
   $("environment").replaceChildren(new Option("Warehouse", "warehouse"));
-  for (const id of [...bodies, ...Object.keys(drives)])
+  for (const id of ["grasp", ...bodies, ...Object.keys(drives)])
     if (state.environments.includes(id) && (id !== "random" || state.road_sensors === true))
       $("environment").add(new Option(modes[id][0], id));
   $("environment").value = warehouse(state.mode) ? "warehouse" : state.mode;
+  $("graspPolicy").options[1].disabled = !state.learned;
+  $("graspPolicy").value = state.mode === "grasp" ? state.options.policy : "visual";
   $("profile").value = state.options.profile ?? "normal";
   $("density").value = state.options.traffic ?? "standard";
   $("sensing").value = state.options.sensing ?? "fusion";
   const initial = { ...defaults, goal: 0, cap: 1.05, effort: 0.3, policy: "passive" };
-  for (const id of choices) $(id).value = String(state.options[id] ?? initial[id]);
+  for (const id of choices)
+    $(id).value = String(state.mode === "grasp" ? initial[id] : state.options[id] ?? initial[id]);
   $("reasoning").value = state.options.reasoning ?? "baseline";
   $("safety").value = state.options.safety ?? "supervised";
   const body = bodies.includes(state.mode);
@@ -197,10 +203,10 @@ function draftMode() {
   if ($("environment").value !== "warehouse") return $("environment").value;
   return warehouse(selected) ? selected : "crossing";
 }
-for (const id of ["host", "profile", "density", "sensing", "reasoning", "safety", "bodyBackend", ...choices, ...Object.keys(trialDefaults)])
+for (const id of ["host", "profile", "density", "sensing", "graspPolicy", "reasoning", "safety", "bodyBackend", ...choices, ...Object.keys(trialDefaults)])
   $(id).onchange = settings;
 $("environment").onchange = () => {
-  if (driving(draftMode())) $("host").value = "Mac mini";
+  if (driving(draftMode()) || draftMode() === "grasp") $("host").value = "Mac mini";
   if (draftMode() === "humanoid" && live?.policies?.includes("tqc")) $("policy").value = "tqc";
   settings();
 };
@@ -264,10 +270,23 @@ function drawRoadSensors({sensor, sensing}) {
   $("roadSigma").textContent = decimal(sensor.sigma) + " m";
   $("roadRisk").textContent = decimal(measuredRisk(sensor), 3);
 }
-function setupTelemetry(body, road) {
+function setupTelemetry(body, road, grasp) {
   const sensor = road?.sensor;
-  document.querySelector(".display").hidden = body;
-  $("cartLegend").hidden = body || !!road;
+  document.querySelector(".display").hidden = body || !!grasp;
+  $("cartLegend").hidden = body || !!road || !!grasp;
+  $("graspCamera").hidden = !grasp;
+  if (grasp) {
+    const image = "data:image/png;base64," + grasp.camera.image;
+    if ($("graspImage").getAttribute("src") !== image) $("graspImage").src = image;
+    const colors = grasp.camera.detections.map((d) => d.color);
+    $("graspStatus").textContent = grasp.error || [
+      colors.length + " detected", grasp.phase,
+      grasp.holding ? "Holding " + grasp.holding : grasp.destination || grasp.color,
+    ].filter(Boolean).join(" · ");
+  } else {
+    $("graspImage").removeAttribute("src");
+    $("graspStatus").textContent = "";
+  }
   $("roadLegend").hidden = !road;
   $("roadSensorStatus").hidden = !sensor;
   $("roadLayersNote").hidden = !road;
@@ -293,8 +312,11 @@ function setupTelemetry(body, road) {
   $("scene").setAttribute("aria-label", sensor ? modes[road.mode][0] + " · estimated pose and tracks" +
     ($("roadReference").checked ? " with ground truth outlines" : "")
     : road ? modes[road.mode][0] + " · simulated ego car and traffic"
+    : grasp ? "Simulated SCARA arm · " + grasp.phase + " · " + (grasp.holding || "empty gripper")
     : body ? "Simulated articulated body" : cartDescription);
-  const names = sensor
+  const names = grasp
+    ? [["Opening", "mm"], ["Pad contacts", ""], ["Pad height", "mm"]]
+    : sensor
     ? [["Est. speed", "km/h"], ["True clearance", "m"], ["Acceleration", "m/s²"]]
     : road
     ? [["Ego speed", "km/h"], ["Clearance", "m"], ["Acceleration", "m/s²"]]
@@ -612,15 +634,17 @@ function settings() {
       ? " The worker reconstructs the actor inputs from 45 state values and its previous command."
       : learned ? " The policy uses feedback from 348 observations to control 17 joints." : "");
   const road = driving(draftMode());
-  $("host").disabled = road || !live || live.targets.length === 1;
+  const grasp = draftMode() === "grasp";
+  $("host").disabled = road || grasp || !live || live.targets.length === 1;
+  $("graspOptions").hidden = !grasp;
   $("roadOptions").hidden = !road;
   $("sensing").parentElement.hidden = $("sensingNote").hidden = !road || live?.road_sensors !== true;
   if (!$("sensingNote").hidden) $("sensingNote").textContent = sensorModes[$("sensing").value][1];
   if (road) $("roadNote").textContent = modes[draftMode()][1] +
     " Cautious uses a lower cruising speed and a larger following gap.";
-  $("navOptions").hidden = $("modes").hidden = isBody || road;
+  $("navOptions").hidden = $("modes").hidden = isBody || road || grasp;
   $("bodyOptions").hidden = !isBody;
-  $("settingTitle").textContent = road ? "Self-driving" : isBody ? "Actuation" : "Scenario";
+  $("settingTitle").textContent = grasp ? "Grasping" : road ? "Self-driving" : isBody ? "Actuation" : "Scenario";
   for (const b of $("modes").children) pressed(b, b.dataset.mode === draftMode());
   $("load").disabled = $("apply").disabled =
     !live ||
@@ -645,16 +669,19 @@ function paint() {
   const fault = !replay && live.error;
   const body = !!frame.segments;
   const road = frame.road;
-  const last = replay ? replay.frames.length - 1 : body || road ? (frame.limit ?? 450) : 540;
+  const grasp = frame.grasp;
+  const last = replay ? replay.frames.length - 1 : body || road || grasp ? (frame.limit ?? 450) : 540;
   const ended = replay ? index === last : !!frame.done;
   const mode = record?.mode ?? live.mode;
   const disabled = !replay && (!connected || pending);
   $("jog").disabled =
-    disabled || running || ended || !!fault || body || !!road || !!replay || live.target !== "Mac mini";
+    disabled || running || ended || !!fault || body || !!road || !!grasp || !!replay ||
+    live.executing || live.target !== "Mac mini";
+  paintMission(frame);
   inspectFrame(frame);
   $("title").textContent = pages[page];
-  setupTelemetry(body, road);
-  $("timing").textContent = road ? "30 Hz · Synthetic traffic · Kinematic bicycle" : body
+  setupTelemetry(body, road, grasp);
+  $("timing").textContent = grasp ? "30 Hz · SCARA · MuJoCo contacts" : road ? "30 Hz · Synthetic traffic · Kinematic bicycle" : body
     ? "Gymnasium · " + (frame.dt * 1000).toFixed(1) + " ms / tick"
     : "30 Hz simulation · 300 Hz physics";
   $("subtitle").textContent = record
@@ -678,7 +705,7 @@ function paint() {
   $("timeline").value = record ? index : frame.tick;
   $("total").textContent = record
     ? record.duration.toFixed(2) + " s"
-    : body || road
+    : body || road || grasp
       ? ((frame.limit ?? 450) * frame.dt).toFixed(1) + " s"
       : "18 s";
   $("frame").textContent = "Frame " + frame.tick;
@@ -706,16 +733,20 @@ function paint() {
   $("decision").textContent = frame.actor_sha256
     ? frame.decision.toUpperCase()
     : frame.decision.charAt(0).toUpperCase() + frame.decision.slice(1);
-  $("velocity").textContent = road ? (3.6 * (road.sensor ? road.sensor.speed : road.ego.speed)).toFixed(1) : body
+  $("velocity").textContent = grasp ? decimal(grasp.aperture * 1000, 1)
+    : road ? (3.6 * (road.sensor ? road.sensor.speed : road.ego.speed)).toFixed(1) : body
     ? frame.body[2].toFixed(2)
     : Math.hypot(...frame.action).toFixed(2);
-  $("clearance").textContent = body ? String(frame.contacts) : frame.clearance.toFixed(2);
-  $("error").textContent = road ? road.accel.toFixed(2) : body ? frame.reward.toFixed(2) : (frame.error * 100).toFixed(2);
+  $("clearance").textContent = grasp ? grasp.contacts.filter(Boolean).length
+    : body ? String(frame.contacts) : frame.clearance.toFixed(2);
+  $("error").textContent = grasp ? decimal(grasp.fingers[0][2] * 1000, 1)
+    : road ? road.accel.toFixed(2) : body ? frame.reward.toFixed(2) : (frame.error * 100).toFixed(2);
   $("latency").textContent = frame.ms.toFixed(2);
   $("source").textContent =
     (record ? record.source + " replay" : live.target + " live") +
     (road ? " · C++ road simulation · Seed " : " · MuJoCo · Seed ") +
     (record?.seed ?? live.seed);
+  if (grasp) return drawGrasp($("scene"), grasp, $("flat").getAttribute("aria-pressed") === "true");
   if (road) return drawRoad($("scene"), frame, $("flat").getAttribute("aria-pressed") === "true", {
     path: $("route").checked, forecasts: $("forecast").checked, labels: $("roadLabels").checked,
     tracks: $("roadTracks").checked, scan: $("roadScan").checked, reference: $("roadReference").checked,
@@ -737,7 +768,7 @@ function update(state) {
   if (!live || state.frame.tick !== live.frame.tick || !observed.length) {
     if (state.frame.cart) trail.push(state.frame.cart);
     observed.push(state.frame);
-  }
+  } else observed[observed.length - 1] = state.frame;
   live = state;
   if (!replay) {
     settings();
@@ -895,6 +926,7 @@ function list() {
     labelled(
       b,
       modes[r.mode][0] +
+        (r.mode === "grasp" && graspTargeting[r.options?.policy] ? " · " + graspTargeting[r.options.policy] : "") +
         (driving(r.mode) && r.options?.profile ? " · " + r.options.profile + " · " + r.options.traffic : "") +
         (r.options?.sensing ? " · " + sensorModes[r.options.sensing][0] : "") +
         (policyNames[r.options?.policy] ? " · " + r.options.policy.toUpperCase() : "") +
@@ -965,6 +997,7 @@ $("expandView").onclick = () => {
   $("expandView").title = label;
 };
 document.addEventListener("keydown", (e) => {
+  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
   if (e.key === "Escape" && document.body.classList.contains("expanded")) $("expandView").click();
 });
 new ResizeObserver(paint).observe($("view"));
@@ -1316,7 +1349,15 @@ function summary(frames) {
     "Through (s)": decimal(end.t),
     "Median (ms)": decimal(percentile(times, 0.5)),
     "p99 (ms)": decimal(percentile(times, 0.99)),
-    ...(end.road
+    ...(end.grasp
+      ? {
+          "Action state": end.grasp.status,
+          Holding: end.grasp.holding || "None",
+          "Blocks in zones": end.grasp.blocks.filter((b) => b.zone).length,
+          "Two-pad samples": frames.filter((f) => f.grasp.contacts.every(Boolean)).length,
+          "Peak block height (mm)": decimal(1000 * Math.max(...frames.flatMap((f) => f.grasp.blocks.map((b) => b.z))), 1),
+        }
+      : end.road
       ? {
           Driver: end.road.profile,
           ...(end.road.layout ? {
@@ -1338,7 +1379,7 @@ function summary(frames) {
           "RMSE (cm)": decimal(100 * Math.sqrt(average(frames.map((f) => f.error ** 2)))),
           "Min gap (m)": decimal(Math.min(...frames.map((f) => f.clearance))),
         }),
-    Result: end.done || "Partial",
+    Result: end.done || end.mission?.status || "Partial",
   };
 }
 function populateComparison() {
@@ -1728,6 +1769,73 @@ function inspectRoad(f, frames, meta, show) {
         "This scenario uses the simulated pose directly. Choose Warehouse to inspect an estimated pose.");
   }
 }
+function inspectGrasp(f, frames, meta, show) {
+  const g = f.grasp;
+  const policy = graspTargeting[meta.options?.policy] ?? "Unknown";
+  const action = {
+    Action: g.action || "None", Phase: g.phase, Status: g.status,
+    Holding: g.holding || "None",
+    ...(g.error ? { Failure: g.error } : {}),
+  };
+  const contact = {
+    "Left pad": g.contacts[0] || "Free",
+    "Right pad": g.contacts[1] || "Free",
+  };
+  const opening = ["Gripper opening · mm", (frame) => frame.grasp.aperture * 1000];
+  const height = ["Pad height · mm", (frame) => frame.grasp.fingers[0][2] * 1000];
+  const detections = ["Detected colors", (frame) => frame.grasp.camera.detections.length];
+  const phases = frames.filter((frame,i) => !i || frames[i-1].grasp.phase !== frame.grasp.phase);
+  const sequence = phases.slice(-5).map((frame) => decimal(frame.t) + " s · " + frame.grasp.phase).join(" → ");
+  switch (page) {
+    case "":
+      return show("Tabletop grasping", {
+        Targeting: policy, ...action, Seed: meta.seed,
+        "In zones": g.blocks.filter((b) => b.zone).length,
+      }, opening, "Simulated SCARA arm. Each finger reports contact independently. Green edges indicate contact.");
+    case "simulation":
+      return show("SCARA workcell", {
+        "Table · m": g.table.join(" × "), "Palm XYZ · m": vector(g.joints[4]),
+        ...Object.fromEntries(g.blocks.map((b) => [
+          b.color + " · m", vector([b.x,b.y,b.z]) + (b.zone ? " · " + b.zone : ""),
+        ])), ...contact,
+      }, height, "MuJoCo reference poses in table coordinates. The top view exposes the blocks beneath the arm.");
+    case "perception":
+      return show("Overhead RGB", {
+        Targeting: policy, Pixels: g.camera.width + " × " + g.camera.height,
+        Detections: g.camera.detections.length,
+        ...Object.fromEntries(g.camera.detections.map((d) => [
+          d.color + " XY · m", vector([d.x,d.y]) + " · " + d.pixels + " px",
+        ])),
+      }, detections, "Color detector centroids from the calibrated overhead image. The synthetic view omits arm occlusion." +
+        (meta.options?.policy === "learned"
+          ? " Table VLA predicts 151 joint targets directly from RGB, initial joint state and color and bin tokens. The detector checks the result."
+          : ""));
+    case "reasoning":
+      return show("Manipulation decisions", {
+        ...action, Object: g.color || g.holding || "—", Destination: g.destination || "—",
+        Mission: f.mission?.status ?? "None", ...contact,
+      }, ["Pads touching a block", (frame) => frame.grasp.contacts.filter(Boolean).length], sequence);
+    case "planning":
+      return show("Pick and place", {
+        ...action, Targeting: policy, Destination: g.destination || "—",
+        "Palm XY · m": vector(g.joints[4].slice(0,2)),
+        "Pad target · mm": decimal(1000 * g.control?.[2], 1),
+      }, height, sequence);
+    case "control":
+      return show("Joint position control", {
+        "Arm angles · rad": vector(g.state?.slice(0,2)),
+        "Arm targets · rad": vector(g.control?.slice(0,2)),
+        "Wrist angle · rad": decimal(g.state?.[3], 3),
+        "Opening · mm": decimal(g.aperture * 1000, 1),
+        "Target · mm": decimal((g.control?.[4] + g.control?.[5]) * 1000, 1),
+        ...contact,
+      }, opening, "Shoulder and elbow angles are measured in joint coordinates. The jaws close along the table X axis.");
+    default:
+      return show(pages[page] + " unavailable", {
+        Environment: modes.grasp[0], Targeting: policy, Phase: g.phase,
+      }, opening, "This tabletop experiment provides camera detections, joint feedback and contact state. Select Perception or Control to inspect them.");
+  }
+}
 function inspectFrame(f) {
   $("trackPicker").hidden = !f.road?.sensor || !["perception", "prediction"].includes(page);
   const frames = replay ? replay.frames.slice(0, index + 1) : observed;
@@ -1764,6 +1872,8 @@ function inspectFrame(f) {
   const scope = replay
     ? "Replay through cursor"
     : "Live samples received since connection or reset";
+  if (f.grasp && !["benchmarks", "runtime", "compute"].includes(page))
+    return inspectGrasp(f, frames, meta, show);
   if (f.road && !["benchmarks", "runtime", "compute"].includes(page))
     return inspectRoad(f, frames, meta, show);
   switch (page) {
@@ -1831,7 +1941,7 @@ function inspectFrame(f) {
           "Server step · ms": decimal(f.server_step_ms),
           "Server load · 1 min": decimal(f.server_load),
           Source: replay ? "Recording" : connected ? "Live" : "Disconnected",
-          "Available targets": f.road ? "Mac mini" : live?.targets.join(", ") ?? "—",
+          "Available targets": f.road || f.grasp ? "Mac mini" : live?.targets.join(", ") ?? "—",
           Run: id,
         },
         runtime,
@@ -2393,4 +2503,5 @@ const loadMethods = (() => {
   };
   return load;
 })();
+initMissions();
 locate();
