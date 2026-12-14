@@ -58,7 +58,11 @@ uv run --no-sync pytest -q
 uv build --wheel
 ```
 
-Import `robotics_viz` from Python 3.12. See [the executable examples](tests/test_baseline.py).
+Use NumPy 2 and Rerun SDK 0.33.1 with the matching locked CLI for recording
+and verification. The pose transform and 0.1 m axes are logged together.
+
+
+Import `robotics_viz` from Python 3.14. See [the executable examples](tests/test_baseline.py).
 The [integration project](https://github.com/johnhenning/robotics-lab) coordinates
 the stack. Keep the package usable without sibling checkouts. Research use only.
 

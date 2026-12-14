@@ -66,7 +66,7 @@ class Library:
                         meta = self.read(p.stem)["meta"]
                     if meta["id"] == p.stem and type(meta["created"]) in (int, float):
                         current[key] = meta
-                except (FileNotFoundError, ValueError, KeyError, TypeError):
+                except FileNotFoundError, ValueError, KeyError, TypeError:
                     continue
             self._cache = current
             return deepcopy(sorted(current.values(), key=lambda r: r["created"], reverse=True))
@@ -399,7 +399,7 @@ def server(
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-            except (BrokenPipeError, ConnectionResetError):
+            except BrokenPipeError, ConnectionResetError:
                 self.close_connection = True
 
         def stream(self) -> None:
@@ -418,7 +418,7 @@ def server(
                         (b"data: " + encode(state) if changed else b": idle") + b"\n\n"
                     )
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            except BrokenPipeError, ConnectionResetError, TimeoutError:
                 return
 
         def video(self, path: Path) -> None:
@@ -458,7 +458,7 @@ def server(
                             break
                         self.wfile.write(chunk)
                         remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+            except BrokenPipeError, ConnectionResetError:
                 pass
 
         def do_GET(self) -> None:
@@ -543,9 +543,9 @@ def server(
                 if not isinstance(req, dict):
                     raise ValueError("Expected object")
                 self.send(encode(session.command(req)))
-            except (RuntimeError, OSError):
+            except RuntimeError, OSError:
                 self.send_error(503, "Simulation worker unavailable")
-            except (TypeError, ValueError, OverflowError):
+            except TypeError, ValueError, OverflowError:
                 self.send_error(400, "Invalid or stale command")
 
     http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
