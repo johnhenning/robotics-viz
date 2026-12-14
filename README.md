@@ -122,3 +122,8 @@ are diagnostic overlays. Server response includes scheduling delay and worker
 round trip before serialization. Pauses, manual steps and resets are unscored.
 The web clock resynchronizes after an overrun. Use robotics-runtime for
 fixed-release benchmarks.
+
+Pause or scrub a recording to pin the current frame in the URL fragment.
+Reload the link with the same private access to reopen that frame on a
+simulation inspector. Selecting Live clears the fragment. The dataset video
+timeline is independent. A link does not grant access to the recording.
