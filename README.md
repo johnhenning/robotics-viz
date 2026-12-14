@@ -2,7 +2,12 @@
 
 Rerun recordings and robot telemetry visualization.
 
-## Initial scope
+## Telemetry recording
+
+`robotics_viz.recording` owns the `Recording` sink and `record` context manager.
+Both remain available from `robotics_viz`. Rerun loads when the sink opens.
+The geometry helpers live in `robotics_viz.uncertainty` and the browser server
+lives in `robotics_viz.studio`.
 
 Record poses, points, lines and scalars with the record context manager. Use seconds on the elapsed timeline and Z-up world coordinates. Inspect files with uv run rerun reports/scene.rrd. No display is needed to write or verify a file.
 
