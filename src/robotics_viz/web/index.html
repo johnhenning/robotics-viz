@@ -13,7 +13,9 @@
       <symbol id="play" viewBox="0 0 24 24">
         <path d="M6 4L20 12 6 20Z" fill="currentColor" />
       </symbol>
-      <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4" /></symbol>
+      <symbol id="pause" viewBox="0 0 24 24">
+        <path d="M8 5v14m8-14v14" stroke-width="4" />
+      </symbol>
       <symbol id="reset" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6" /></symbol>
       <symbol id="step" viewBox="0 0 24 24"><path d="M5 5l10 7-10 7ZM19 5v14" /></symbol>
       <symbol id="save" viewBox="0 0 24 24">
@@ -55,6 +57,10 @@
         </nav>
         <div id="connection"><i></i><span id="network">Connecting</span></div>
       </div>
+      <div class="shell workspaces">
+        <nav id="pages" aria-label="Robotics workspaces"></nav>
+        <select id="workspace" aria-label="Robotics workspace"></select>
+      </div>
     </header>
     <main class="shell" id="media" hidden>
       <div class="intro">
@@ -63,7 +69,8 @@
           <h1 id="dataTitle">Datasets</h1>
         </div>
       </div>
-      <section class="card dataPanel">
+      <p id="dataStatus" role="status"></p>
+      <section class="card dataPanel" hidden>
         <select id="sequence" aria-label="Sensor sequence"></select>
         <p id="streams"></p>
         <video
@@ -99,6 +106,24 @@
           ><svg><use href="#download" /></svg>JSON</a
         >
       </div>
+      <section class="card inspection" id="inspector" aria-label="Frame inspector">
+        <div class="row">
+          <h2 id="focusTitle">Awaiting telemetry</h2>
+          <span id="cursor"></span>
+        </div>
+        <div id="inspectGrid">
+          <dl id="details"></dl>
+          <div id="trace">
+            <div class="row"><span id="signal"></span><strong id="reading"></strong></div>
+            <canvas id="plot" aria-label="Signal history"></canvas>
+          </div>
+        </div>
+        <div id="compare" hidden>
+          <label>Compare with<select id="otherRun"></select></label>
+          <div id="comparison"></div>
+        </div>
+        <p id="context"></p>
+      </section>
       <div class="launcher" id="launcher">
         <label>Run on<select id="host" disabled></select></label>
         <label
@@ -149,7 +174,12 @@
               <button id="toggle" class="primary" disabled>
                 <svg><use href="#play" /></svg><span>Start</span>
               </button>
-              <button class="icon" id="stepOnce" aria-label="Step one frame" title="Step one frame">
+              <button
+                class="icon"
+                id="stepOnce"
+                aria-label="Step one frame"
+                title="Step one frame"
+              >
                 <svg><use href="#step" /></svg>
               </button>
               <button class="icon" id="restart" aria-label="Reset" title="Reset">

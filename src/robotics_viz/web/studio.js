@@ -174,7 +174,11 @@ function selectPreview() {
   $("dataTitle").textContent = row.title;
   $("streams").textContent = row.sensors;
   $("previewInfo").textContent =
-    "Read-only preview · " + row.count + " paired samples · nearest frames at " + row.fps + " Hz";
+    "Read-only preview · " +
+    row.count +
+    " paired samples · nearest frames at " +
+    row.fps +
+    " Hz";
   video.src = base + "/api/datasets/" + row.key;
   video.onloadedmetadata = () => {
     video.playbackRate = Number($("videoSpeed").value);
@@ -194,25 +198,35 @@ for (const [id, dir] of [
         Math.max(0, Math.min(row.count - 1, Math.round(video.currentTime * row.fps) + dir)) /
         row.fps;
   };
-$("datasets").onclick = async () => {
+async function showDatasets() {
   const request = ++requestId;
+  playing = false;
+  $("studio").hidden = true;
+  $("media").hidden = false;
+  pressed($("datasets"), true);
+  pressed($("live"), false);
+  pressed($("library"), false);
+  const panel = document.querySelector(".dataPanel");
+  $("dataStatus").textContent = "Loading sensor previews…";
   try {
-    previews = await get("/api/datasets");
+    const rows = await get("/api/datasets");
     if (request !== requestId) return;
-    if (!previews.length) return notify("No sensor previews installed.");
-    playing = false;
-    replay = null;
-    $("studio").hidden = true;
-    $("media").hidden = false;
-    pressed($("datasets"), true);
-    pressed($("live"), false);
-    pressed($("library"), false);
-    $("sequence").replaceChildren(...previews.map((r) => new Option(r.title, r.key)));
-    selectPreview();
+    previews = rows;
+    panel.hidden = !rows.length;
+    $("dataStatus").textContent = rows.length
+      ? "Independent sensor timeline · simulation replay position preserved"
+      : "No sensor previews installed. Open Recordings for saved simulation runs.";
+    const previous = $("sequence").value;
+    $("sequence").replaceChildren(...rows.map((r) => new Option(r.title, r.key)));
+    if (rows.some((r) => r.key === previous)) $("sequence").value = previous;
+    else selectPreview();
   } catch {
-    notify("Could not load sensor previews.");
+    if (request === requestId) {
+      panel.hidden = true;
+      $("dataStatus").textContent = "Sensor previews unavailable. Choose Datasets to retry.";
+    }
   }
-};
+}
 for (const [id, [name, description]] of Object.entries(modes)) {
   if (bodies.includes(id)) continue;
   const b = document.createElement("button");
@@ -264,7 +278,8 @@ function paint() {
   const ended = replay ? index === last : !!frame.done;
   const mode = record?.mode ?? live.mode;
   const disabled = !replay && (!connected || pending);
-  $("title").textContent = modes[mode][0];
+  inspectFrame(frame);
+  $("title").textContent = pages[page];
   setupTelemetry(body);
   $("timing").textContent = body
     ? "Gymnasium · " + (frame.dt * 1000).toFixed(1) + " ms / tick"
@@ -272,6 +287,7 @@ function paint() {
   $("subtitle").textContent = record
     ? record.source.toUpperCase() + "  /  SEED " + record.seed
     : "LIVE  /  " + live.target.toUpperCase();
+  $("subtitle").textContent += "  /  " + modes[mode][0].toUpperCase();
   $("phase").textContent = fault
     ? "Error"
     : ended
@@ -332,9 +348,12 @@ function update(state) {
     $("seed").value = state.seed;
     appliedGeneration = state.generation;
     trail = [];
+    observed = [];
   }
-  if (!live || state.frame.tick !== live.frame.tick || !trail.length)
+  if (!live || state.frame.tick !== live.frame.tick || !trail.length) {
     trail.push(state.frame.cart ?? state.frame.body);
+    observed.push(state.frame);
+  }
   live = state;
   if (!replay) {
     settings();
@@ -408,7 +427,10 @@ function animate(now) {
   if (!playing || !replay) return;
   const next = Math.min(
     replay.frames.length - 1,
-    Math.max(0, Math.floor(((now - startTime) * rate) / (1000 * (replay.frames[0].dt ?? 1 / 30)))),
+    Math.max(
+      0,
+      Math.floor(((now - startTime) * rate) / (1000 * (replay.frames[0].dt ?? 1 / 30))),
+    ),
   );
   if (next !== index) {
     index = next;
@@ -444,6 +466,7 @@ $("speed").onchange = (e) => {
   }
 };
 function changeView(record = null) {
+  if (page === "datasets") navigate("simulation");
   showStudio();
   $("launcher").hidden = !!record;
   requestId++;
@@ -498,6 +521,7 @@ function list() {
 async function refresh() {
   catalog = await get("/api/recordings");
   $("count").textContent = catalog.length;
+  populateComparison();
   const sources = new Set(catalog.map((r) => r.source)),
     old = $("filter").value;
   $("filter").replaceChildren(new Option("All sources", ""));
@@ -512,6 +536,7 @@ $("filter").onchange = () => {
     openRun(catalog.find((r) => r.source === source).id);
 };
 $("library").onclick = async () => {
+  if (page === "datasets") navigate("simulation");
   const request = ++requestId;
   try {
     await refresh();
@@ -539,7 +564,8 @@ $("expandView").onclick = () => {
   $("expandView").title = label;
 };
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && document.body.classList.contains("expanded")) $("expandView").click();
+  if (e.key === "Escape" && document.body.classList.contains("expanded"))
+    $("expandView").click();
 });
 new ResizeObserver(paint).observe($("view"));
 function network(on) {
@@ -693,6 +719,18 @@ function draw(frame, trail) {
     line([ego, waypoint], "#b4ddff", 2, [6, 6]);
     disc(...waypoint, 0.078, 0, "#e1f0ff");
   }
+  if (page === "slam" || page === "belief") {
+    const history = replay ? replay.frames.slice(0, index + 1) : observed;
+    line(
+      history.map((f) => f.ego),
+      "#ffda73",
+      2,
+      [4, 3],
+    );
+    disc(...ego, 0.08, 0.5, "#ffda73");
+  }
+  if (page === "perception" || page === "prediction")
+    for (const o of objects) disc(...o.xy, 0.1, 0.7, o.moving ? "#ffda73" : "#91e6fa");
   if ($("forecast").checked) {
     for (const o of objects) {
       line([o.xy, ...o.future], "#e7a1ff", 2, [3, 4]);
@@ -776,11 +814,426 @@ function draw(frame, trail) {
       2.5,
     );
   }
-  const items = [
-    [cart, robot],
-    [crate, pallet],
-  ];
+  const items = [[cart, robot]];
+  if (crate) items.push([crate, pallet]);
   if (actor) items.push([actor, agent]);
   items.sort(([a], [b]) => p(...a)[1] - p(...b)[1]);
   for (const [xy, render] of items) render(...xy);
 }
+
+// The URL selects an inspector. There is only one stream and one playback cursor.
+const pages = {
+  "": "Mission control",
+  simulation: "Simulation",
+  slam: "SLAM",
+  perception: "Perception",
+  prediction: "Prediction",
+  belief: "Belief",
+  reasoning: "Reasoning",
+  planning: "Planning",
+  control: "Control",
+  runtime: "Runtime",
+  datasets: "Datasets",
+  benchmarks: "Benchmarks",
+  compute: "Compute",
+};
+let page,
+  observed = [],
+  comparison = null;
+
+function navigate(key, push = true) {
+  if (!Object.hasOwn(pages, key)) key = "";
+  if (push && key !== page) history.pushState(null, "", base + "/" + key);
+  page = key;
+  document.title = pages[key] + " · RoboLab";
+  $("workspace").value = key;
+  $("title").textContent = pages[key];
+  for (const a of $("pages").children) {
+    if (a.dataset.page === key) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  if (key === "datasets") return showDatasets();
+  if ($("media").hidden === false) requestId++;
+  showStudio();
+  pressed($("live"), !replay);
+  pressed($("library"), !!replay);
+  $("compare").hidden = key !== "benchmarks";
+  paint();
+}
+function locate() {
+  navigate(location.pathname.slice(base.length).replace(/^\/+|\/+$/g, ""), false);
+}
+for (const [key, name] of Object.entries(pages)) {
+  const a = document.createElement("a");
+  a.textContent = name;
+  a.href = base + "/" + key;
+  a.dataset.page = key;
+  a.onclick = (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    navigate(key);
+  };
+  $("pages").append(a);
+  $("workspace").add(new Option(name, key));
+}
+$("workspace").onchange = (e) => navigate(e.target.value);
+$("datasets").onclick = () => navigate("datasets");
+window.addEventListener("popstate", locate);
+
+const decimal = (value, places = 2) => (Number.isFinite(value) ? value.toFixed(places) : "—");
+const vector = (v) => (v ? v.map((x) => decimal(x)).join(", ") : "—");
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const average = (values) => values.reduce((a, b) => a + b, 0) / values.length;
+function percentile(values, p) {
+  return [...values].sort((a, b) => a - b)[Math.ceil(values.length * p) - 1];
+}
+function summary(frames) {
+  const end = frames.at(-1),
+    times = frames.map((f) => f.ms);
+  return {
+    Samples: frames.length,
+    "Through (s)": decimal(end.t),
+    "Median (ms)": decimal(percentile(times, 0.5)),
+    "p99 (ms)": decimal(percentile(times, 0.99)),
+    ...(end.body
+      ? { Return: decimal(frames.reduce((sum, f) => sum + f.reward, 0)) }
+      : {
+          "RMSE (cm)": decimal(100 * Math.sqrt(average(frames.map((f) => f.error ** 2)))),
+          "Min gap (m)": decimal(Math.min(...frames.map((f) => f.clearance))),
+        }),
+    Result: end.done || "Partial",
+  };
+}
+function populateComparison() {
+  const select = $("otherRun");
+  const old = select.value;
+  select.replaceChildren(
+    new Option(catalog.length ? "Choose recording" : "Save a recording first", ""),
+  );
+  for (const r of catalog)
+    select.add(
+      new Option(
+        [modes[r.mode][0], r.source, "Seed " + r.seed, r.id.slice(0, 6)].join(" · "),
+        r.id,
+      ),
+    );
+  if (catalog.some((r) => r.id === old)) select.value = old;
+  else comparison = null;
+}
+$("otherRun").onchange = async (event) => {
+  const id = event.target.value;
+  comparison = null;
+  paint();
+  if (!id) return;
+  try {
+    const data = await get("/api/recordings/" + id);
+    if ($("otherRun").value === id) {
+      comparison = data;
+      paint();
+    }
+  } catch {
+    if ($("otherRun").value === id) notify("Comparison recording unavailable.");
+  }
+};
+function compare(frames) {
+  const result = $("comparison");
+  result.replaceChildren();
+  const end = frames.at(-1);
+  const other = comparison?.frames.filter((f) => f.t <= end.t + 1e-8);
+  const left = summary(frames);
+  const right = other?.length ? summary(other) : {};
+  const table = document.createElement("table");
+  function row(cells, tag) {
+    const tr = table.insertRow();
+    for (const name of cells) {
+      const cell = document.createElement(tag);
+      cell.textContent = name;
+      tr.append(cell);
+    }
+  }
+  row(
+    [
+      "Metric",
+      replay ? replay.meta.id.slice(0, 6) : "Live",
+      comparison?.meta.id.slice(0, 6) ?? "—",
+    ],
+    "th",
+  );
+  for (const k of new Set([...Object.keys(left), ...Object.keys(right)]))
+    row([k, left[k] ?? "—", right[k] ?? "—"], "td");
+  result.append(table);
+}
+
+// Canvas traces use simulation time, including gaps where the browser missed live ticks.
+function trace(frames, label, value) {
+  const canvas = $("plot");
+  const points = frames.map((f) => [f.t, value(f)]).filter(([, y]) => Number.isFinite(y));
+  $("signal").textContent = label;
+  $("reading").textContent = decimal(value(frames.at(-1)));
+  const w = canvas.clientWidth,
+    h = canvas.clientHeight;
+  const d = Math.min(3, window.devicePixelRatio || 1);
+  canvas.width = Math.round(w * d);
+  canvas.height = Math.round(h * d);
+  const c = canvas.getContext("2d");
+  c.scale(d, d);
+  if (!points.length) return;
+  const ys = points.map((p) => p[1]);
+  const lo = Math.min(0, ...ys),
+    hi = Math.max(0, ...ys);
+  const start = frames[0].t,
+    duration = frames.at(-1).t - start || 1;
+  const x = (t) => 4 + ((w - 8) * (t - start)) / duration;
+  const y = (v) => h - 5 - ((h - 10) * (v - lo)) / (hi - lo || 1);
+  c.fillStyle = "#d5dff1";
+  c.fillRect(0, y(0), w, 1);
+  c.beginPath();
+  for (const [t, v] of points) c.lineTo(x(t), y(v));
+  c.strokeStyle = "#2b61df";
+  c.lineWidth = 2;
+  c.stroke();
+  c.beginPath();
+  c.arc(x(points.at(-1)[0]), y(ys.at(-1)), 3, 0, Math.PI * 2);
+  c.fillStyle = c.strokeStyle;
+  c.fill();
+}
+function inspectFrame(f) {
+  const frames = replay ? replay.frames.slice(0, index + 1) : observed;
+  const meta = replay?.meta ?? live;
+  const source = meta.source ?? meta.target;
+  const id = f.run_id || meta.run_id || meta.id || "Session " + meta.generation;
+  $("cursor").textContent = "Frame " + f.tick + " · " + decimal(f.t) + " s";
+  const step = 1000 * (f.dt ?? 1 / 30);
+  const speed = (frame) => Math.hypot(...frame.action);
+  const runtime = ["Tick compute · ms", (g) => g.ms];
+  const position = ["Pose error · cm", (g) => g.error * 100];
+  const reward = ["Reward per tick", (g) => g.reward];
+  function show(title, details, signal, note) {
+    $("focusTitle").textContent = title;
+    $("context").textContent = note;
+    const list = $("details");
+    list.replaceChildren();
+    for (const [name, value] of Object.entries(details)) {
+      const item = document.createElement("div");
+      const term = document.createElement("dt"),
+        datum = document.createElement("dd");
+      term.textContent = name;
+      datum.textContent = value ?? "—";
+      item.append(term, datum);
+      list.append(item);
+    }
+    trace(frames, ...signal);
+  }
+  const scope = replay
+    ? "Replay through cursor"
+    : "Live samples received since connection or reset";
+  switch (page) {
+    case "":
+      return show(
+        "Mission overview",
+        {
+          Execution: source,
+          Decision: f.decision,
+          Seed: meta.seed,
+          [f.body ? "Steps" : "Goal gap · m"]: f.body
+            ? f.steps
+            : decimal(distance(f.ego, f.goal)),
+        },
+        f.body ? reward : ["Estimated goal gap · m", (g) => distance(g.ego, g.goal)],
+        "Simulation only · " + id + " · " + scope,
+      );
+    case "simulation":
+      return show(
+        f.body ? "MuJoCo body state" : "MuJoCo reference state",
+        f.body
+          ? {
+              "Body XYZ · m": vector(f.body),
+              Contacts: f.contacts,
+              Steps: f.steps,
+              Segments: f.segments.length,
+            }
+          : {
+              "Cart XY · m": vector(f.cart),
+              Pallet: f.box ? vector(f.box) : "Removed",
+              Agent: f.actor ? vector(f.actor) : "Absent",
+              Goal: vector(f.goal),
+            },
+        f.body
+          ? ["Height · m", (g) => g.body[2]]
+          : ["Reference clearance · m", (g) => g.clearance],
+        "Simulator ground truth for evaluation · " + id,
+      );
+    case "runtime": {
+      const ms = frames.map((g) => g.ms);
+      return show(
+        "Tick timing",
+        {
+          "p50 · ms": decimal(percentile(ms, 0.5)),
+          "p99 · ms": decimal(percentile(ms, 0.99)),
+          "Over step": ms.filter((t) => t > step).length,
+          Observed: frames.length,
+          ...Object.fromEntries(
+            Object.entries(f.stages ?? {}).map(([name, v]) => [name + " · ms", decimal(v, 3)]),
+          ),
+        },
+        runtime,
+        scope +
+          " · " +
+          decimal(step) +
+          " ms simulated step. Compute excludes delivery and rendering. Scheduler deadlines unavailable here.",
+      );
+    }
+    case "compute":
+      return show(
+        "Execution target",
+        {
+          Worker: source,
+          Source: replay ? "Recording" : connected ? "Live" : "Disconnected",
+          "Available targets": live?.targets.join(", ") ?? "—",
+          Run: id,
+        },
+        runtime,
+        "Select a configured target and choose Load to reset the live simulation. Host utilization unavailable.",
+      );
+    case "benchmarks":
+      compare(frames);
+      return show(
+        "Run comparison",
+        {
+          "Active run": id,
+          Seed: meta.seed,
+          Source: source,
+          Environment: modes[meta.mode][0],
+        },
+        runtime,
+        scope +
+          ". Both columns include samples through the current simulation time or run end. Compare matching scenarios for accuracy.",
+      );
+    case "control":
+      return show(
+        f.body ? "Open-loop actuation" : "Planar velocity request",
+        f.body
+          ? {
+              Signal: f.decision,
+              Effort: meta.options?.effort,
+              Steps: f.steps,
+              Contacts: f.contacts,
+            }
+          : {
+              "VX · m/s": decimal(f.action[0]),
+              "VY · m/s": decimal(f.action[1]),
+              "Command · m/s": decimal(speed(f)),
+              Decision: f.decision,
+            },
+        f.body ? reward : ["Command speed · m/s", speed],
+        f.body
+          ? "Simulated signal only. No trained feedback policy."
+          : "Requested velocities in map axes · simulated cart only",
+      );
+  }
+  if (f.body)
+    return show(
+      pages[page] + " unavailable",
+      {
+        Environment: modes[meta.mode][0],
+        Signal: f.decision,
+      },
+      reward,
+      "Choose Warehouse and Load, or select a warehouse recording to inspect this subsystem.",
+    );
+  const moving = (g) => g.objects.filter((o) => o.moving).length;
+  switch (page) {
+    case "slam":
+      return show(
+        "Prior-map localization",
+        {
+          "Estimate XY · m": vector(f.ego),
+          "Reference XY · m": vector(f.cart),
+          "X error · cm": decimal(100 * (f.ego[0] - f.cart[0])),
+          "Y error · cm": decimal(100 * (f.ego[1] - f.cart[1])),
+        },
+        position,
+        "Yellow marks the estimated trajectory. Blue shows the simulator reference with Route enabled. Fixed-heading warehouse localization.",
+      );
+    case "perception":
+      return show(
+        "Scan tracking",
+        {
+          "Displayed returns": f.scan.length,
+          Moving: moving(f),
+          Tracks: f.objects.length,
+          "Remembered box": vector(f.map_change),
+          ...Object.fromEntries(
+            f.objects.map((o) => [
+              "Track " + o.identity + (o.moving ? " · moving" : " · still"),
+              vector(o.xy),
+            ]),
+          ),
+        },
+        ["Active tracks", (g) => g.objects.length],
+        "Track centers in map XY metres · yellow marks moving tracks and cyan marks stationary tracks.",
+      );
+    case "prediction": {
+      const ready = (g) => g.objects.filter((o) => o.future.length);
+      return show(
+        "Track forecasts",
+        {
+          Ready: ready(f).length,
+          "Warming up": f.objects.length - ready(f).length,
+          ...Object.fromEntries(
+            ready(f).flatMap((o) =>
+              o.future.map((xy, i) => [
+                "#" + o.identity + " · " + [0.25, 0.5, 1][i] + " s",
+                vector(xy),
+              ]),
+            ),
+          ),
+        },
+        ["Forecast tracks", (g) => ready(g).length],
+        "Predicted XY positions in metres. Enable Forecasts for the projected path.",
+      );
+    }
+    case "belief":
+      return show(
+        "Position uncertainty",
+        {
+          "Spread · cm": decimal(100 * f.sigma),
+          "Error · cm": decimal(100 * f.error),
+          "σX · cm": decimal(100 * Math.sqrt(f.cov?.[0]?.[0])),
+          "σY · cm": decimal(100 * Math.sqrt(f.cov?.[1]?.[1])),
+        },
+        ["2√trace(P) · cm", (g) => g.sigma * 100],
+        "Spread is twice the root of summed XY variances. Reference error uses simulator truth. Older runs omit axis variances.",
+      );
+    case "reasoning": {
+      const changes = frames.filter((g, i) => !i || g.decision !== frames[i - 1].decision);
+      return show(
+        "Decision history",
+        {
+          Current: f.decision,
+          Reason: f.reason,
+          "Since · s": decimal(changes.at(-1).t),
+          Previous: changes.at(-2)?.decision,
+        },
+        ["Moving tracks", moving],
+        changes
+          .slice(-5)
+          .map((g) => decimal(g.t) + " s · " + g.decision)
+          .join("  →  "),
+      );
+    }
+    case "planning":
+      return show(
+        "Waypoint guidance",
+        {
+          "Target XY · m": vector(f.waypoint),
+          "Goal XY · m": vector(f.goal),
+          Plan: f.decision,
+          "Remembered box": vector(f.map_change),
+        },
+        ["Waypoint gap · m", (g) => distance(g.ego, g.waypoint)],
+        "The dashed route connects the estimated pose to the current waypoint. Distances use the estimate.",
+      );
+  }
+}
+locate();
