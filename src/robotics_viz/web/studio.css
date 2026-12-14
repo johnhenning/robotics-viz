@@ -1088,3 +1088,28 @@ body.expanded {
     padding: 4px;
   }
 }
+
+#experiments {
+  margin-top: 12px;
+  font-size: 13px;
+}
+#experiments summary {
+  cursor: pointer;
+  color: #194fc9;
+  font-weight: 600;
+  padding: 8px 0;
+}
+#jog {
+  border: 0;
+  padding: 0;
+  margin: 12px 0 0;
+  color: #52637c;
+}
+#jog button {
+  padding: 7px 9px;
+  margin: 4px 2px 0 0;
+  background: #eff4ff;
+  color: #194fc9;
+  border-radius: 7px;
+  font-size: 12px;
+}

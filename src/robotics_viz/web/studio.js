@@ -42,9 +42,28 @@ function labelled(parent, title, subtitle) {
   parent.append(label);
 }
 const bodies = ["humanoid", "ant", "swimmer"];
-const choices = ["goal", "cap", "effort", "policy"];
+const defaults = {
+  noise: 0.006,
+  dropout: 0,
+  delay: 0,
+  obstacle: "scenario",
+  controller: "baseline",
+};
+const choices = ["goal", "cap", "effort", "policy", ...Object.keys(defaults)];
+const localCart = () => $("host").value === "Mac mini" && !bodies.includes(draftMode());
+for (const button of $("jog").querySelectorAll("button"))
+  button.onclick = () => control("intervene", { command: button.dataset.act });
 function options() {
   return {
+    ...(localCart()
+      ? {
+          noise: +$("noise").value,
+          dropout: +$("dropout").value,
+          delay: +$("delay").value,
+          controller: $("controller").value,
+          obstacle: $("obstacle").value,
+        }
+      : defaults),
     goal: Number($("goal").value),
     cap: Number($("cap").value),
     effort: Number($("effort").value),
@@ -174,11 +193,7 @@ function selectPreview() {
   $("dataTitle").textContent = row.title;
   $("streams").textContent = row.sensors;
   $("previewInfo").textContent =
-    "Read-only preview · " +
-    row.count +
-    " paired samples · nearest frames at " +
-    row.fps +
-    " Hz";
+    "Read-only preview · " + row.count + " paired samples · nearest frames at " + row.fps + " Hz";
   video.src = base + "/api/datasets/" + row.key;
   video.onloadedmetadata = () => {
     video.playbackRate = Number($("videoSpeed").value);
@@ -248,6 +263,7 @@ for (const [id, [name, description]] of Object.entries(modes)) {
   $("modes").append(b);
 }
 function settings() {
+  $("experiments").hidden = !localCart();
   const isBody = bodies.includes(draftMode());
   $("navOptions").hidden = $("modes").hidden = isBody;
   $("bodyOptions").hidden = !isBody;
@@ -278,6 +294,8 @@ function paint() {
   const ended = replay ? index === last : !!frame.done;
   const mode = record?.mode ?? live.mode;
   const disabled = !replay && (!connected || pending);
+  $("jog").disabled =
+    disabled || running || ended || !!fault || body || !!replay || live.target !== "Mac mini";
   inspectFrame(frame);
   $("title").textContent = pages[page];
   setupTelemetry(body);
@@ -341,7 +359,7 @@ function paint() {
   draw(frame, record ? replay.frames.slice(0, index + 1).map((f) => f.cart) : trail);
 }
 function update(state) {
-  if (live && state.sequence < live.sequence) return;
+  if (live && state.sequence < live.sequence && state.frame.run_id === live.frame.run_id) return;
   if (appliedGeneration !== state.generation) {
     configure(state);
     selected = state.mode;
@@ -427,10 +445,7 @@ function animate(now) {
   if (!playing || !replay) return;
   const next = Math.min(
     replay.frames.length - 1,
-    Math.max(
-      0,
-      Math.floor(((now - startTime) * rate) / (1000 * (replay.frames[0].dt ?? 1 / 30))),
-    ),
+    Math.max(0, Math.floor(((now - startTime) * rate) / (1000 * (replay.frames[0].dt ?? 1 / 30)))),
   );
   if (next !== index) {
     index = next;
@@ -564,8 +579,7 @@ $("expandView").onclick = () => {
   $("expandView").title = label;
 };
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && document.body.classList.contains("expanded"))
-    $("expandView").click();
+  if (e.key === "Escape" && document.body.classList.contains("expanded")) $("expandView").click();
 });
 new ResizeObserver(paint).observe($("view"));
 function network(on) {
@@ -1035,9 +1049,7 @@ function inspectFrame(f) {
           Execution: source,
           Decision: f.decision,
           Seed: meta.seed,
-          [f.body ? "Steps" : "Goal gap · m"]: f.body
-            ? f.steps
-            : decimal(distance(f.ego, f.goal)),
+          [f.body ? "Steps" : "Goal gap · m"]: f.body ? f.steps : decimal(distance(f.ego, f.goal)),
         },
         f.body ? reward : ["Estimated goal gap · m", (g) => distance(g.ego, g.goal)],
         "Simulation only · " + id + " · " + scope,
@@ -1058,9 +1070,7 @@ function inspectFrame(f) {
               Agent: f.actor ? vector(f.actor) : "Absent",
               Goal: vector(f.goal),
             },
-        f.body
-          ? ["Height · m", (g) => g.body[2]]
-          : ["Reference clearance · m", (g) => g.clearance],
+        f.body ? ["Height · m", (g) => g.body[2]] : ["Reference clearance · m", (g) => g.clearance],
         "Simulator ground truth for evaluation · " + id,
       );
     case "runtime": {
@@ -1120,6 +1130,8 @@ function inspectFrame(f) {
               Contacts: f.contacts,
             }
           : {
+              "Applied XY · m/s": vector(f.applied),
+              Intervention: f.intervention ?? "—",
               "VX · m/s": decimal(f.action[0]),
               "VY · m/s": decimal(f.action[1]),
               "Command · m/s": decimal(speed(f)),
